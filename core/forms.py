@@ -1,0 +1,174 @@
+from django import forms
+
+from .models import Album, Artista, Cancion, Disquera, Playlist, Usuario
+
+
+BOOTSTRAP_CLASS = "form-control"
+
+
+def style_fields(form):
+    for field in form.fields.values():
+        existing = field.widget.attrs.get("class", "")
+        field.widget.attrs["class"] = f"{existing} {BOOTSTRAP_CLASS}".strip()
+    return form
+
+
+class LoginForm(forms.Form):
+    email = forms.EmailField(label="Correo electrónico")
+    password = forms.CharField(label="Contraseña", widget=forms.PasswordInput)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        style_fields(self)
+
+
+class RegistroForm(forms.ModelForm):
+    contrasena = forms.CharField(label="Contraseña", widget=forms.PasswordInput)
+    confirmar_contrasena = forms.CharField(label="Confirmar contraseña", widget=forms.PasswordInput)
+    tipousuario = forms.ChoiceField(
+        label="Tipo de usuario",
+        choices=(("Usuario", "Usuario"), ("Creador", "Creador")),
+    )
+
+    class Meta:
+        model = Usuario
+        fields = ["nombre", "email", "contrasena", "confirmar_contrasena", "tipousuario", "pais"]
+        labels = {
+            "tipousuario": "Tipo de usuario",
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        style_fields(self)
+
+    def clean_email(self):
+        return self.cleaned_data["email"].strip().lower()
+
+    def clean(self):
+        cleaned_data = super().clean()
+        if cleaned_data.get("contrasena") != cleaned_data.get("confirmar_contrasena"):
+            self.add_error("confirmar_contrasena", "Las contraseñas no coinciden.")
+        return cleaned_data
+
+
+class PlaylistForm(forms.ModelForm):
+    class Meta:
+        model = Playlist
+        fields = ["nombre", "privacidad"]
+        widgets = {
+            "privacidad": forms.Select(choices=(("Privada", "Privada"), ("Publica", "Pública"))),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        style_fields(self)
+
+
+class AlbumForm(forms.ModelForm):
+    artista = forms.ModelChoiceField(label="Artista", queryset=Artista.objects.none(), required=False)
+
+    class Meta:
+        model = Album
+        fields = ["nombre", "fechalanzamiento", "estado"]
+        widgets = {
+            "fechalanzamiento": forms.DateInput(attrs={"type": "date"}),
+            "estado": forms.Select(choices=(("Activo", "Activo"), ("Inactivo", "Inactivo"))),
+        }
+
+    def __init__(self, *args, **kwargs):
+        artist_queryset = kwargs.pop("artist_queryset", None)
+        super().__init__(*args, **kwargs)
+        if artist_queryset is not None:
+            self.fields["artista"].queryset = artist_queryset
+        else:
+            self.fields["artista"].widget = forms.HiddenInput()
+        style_fields(self)
+
+
+class CancionForm(forms.ModelForm):
+    class Meta:
+        model = Cancion
+        fields = ["titulo", "duracion", "album", "fechalanzamiento", "estado"]
+        widgets = {
+            "fechalanzamiento": forms.DateInput(attrs={"type": "date"}),
+            "estado": forms.Select(choices=(("Activa", "Activa"), ("Inactiva", "Inactiva"))),
+        }
+
+    def __init__(self, *args, **kwargs):
+        album_queryset = kwargs.pop("album_queryset", None)
+        super().__init__(*args, **kwargs)
+        if album_queryset is not None:
+            self.fields["album"].queryset = album_queryset
+        style_fields(self)
+
+
+class ArtistaForm(forms.ModelForm):
+    class Meta:
+        model = Artista
+        fields = ["nombre", "pais", "disquera", "estado"]
+        widgets = {
+            "estado": forms.Select(choices=(("Activo", "Activo"), ("Inactivo", "Inactivo"))),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["disquera"].queryset = Disquera.objects.all()
+        self.fields["disquera"].required = False
+        style_fields(self)
+
+
+class AdminUserForm(forms.ModelForm):
+    contrasena = forms.CharField(label="Contraseña", required=False, widget=forms.PasswordInput)
+
+    class Meta:
+        model = Usuario
+        fields = ["nombre", "email", "contrasena", "tipousuario", "pais", "estado"]
+        labels = {
+            "tipousuario": "Tipo de usuario",
+        }
+        widgets = {
+            "tipousuario": forms.Select(
+                choices=(
+                    ("Usuario", "Usuario"),
+                    ("Creador", "Creador"),
+                    ("Administrador", "Administrador"),
+                )
+            ),
+            "estado": forms.Select(
+                choices=(("Activo", "Activo"), ("Inactivo", "Inactivo"), ("Suspendido", "Suspendido"))
+            ),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        style_fields(self)
+
+    def clean_email(self):
+        return self.cleaned_data["email"].strip().lower()
+
+
+class SuscripcionForm(forms.Form):
+    tipoplan = forms.ChoiceField(
+        label="Plan",
+        choices=(("Mensual", "Mensual"), ("Trimestral", "Trimestral"), ("Anual", "Anual")),
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        style_fields(self)
+
+
+class PagoSimuladoForm(forms.Form):
+    monto = forms.DecimalField(label="Monto", max_digits=10, decimal_places=2, min_value=0.01)
+    metodopago = forms.ChoiceField(
+        label="Método de pago",
+        choices=(("Tarjeta", "Tarjeta"), ("PayPal", "PayPal"), ("Transferencia", "Transferencia")),
+    )
+    estadopago = forms.ChoiceField(
+        label="Resultado simulado",
+        choices=(("Aprobado", "Aprobado"), ("Fallido", "Fallido"), ("Pendiente", "Pendiente")),
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        style_fields(self)

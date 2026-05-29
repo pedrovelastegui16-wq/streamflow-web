@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Playlists | StreamFlow{% endblock %}
+{% block content %}
+<div class="row g-4">
+    <div class="col-lg-4">
+        <div class="card streamflow-card">
+            <div class="card-body">
+                <h1 class="h4">Nueva playlist</h1>
+                <form method="post">
+                    {% csrf_token %}
+                    {{ form.as_p }}
+                    <button class="btn btn-streamflow" type="submit">Crear playlist</button>
+                </form>
+            </div>
+        </div>
+    </div>
+    <div class="col-lg-8">
+        <div class="card streamflow-card">
+            <div class="card-body">
+                <h2 class="h5">Mis playlists</h2>
+                <div class="list-group list-group-flush">
+                    {% for playlist in playlists %}
+                        <a class="list-group-item list-group-item-action px-0" href="{% url 'playlist_detalle' playlist.playlistid %}">
+                            <div class="d-flex justify-content-between">
+                                <div>
+                                    <strong>{{ playlist.nombre }}</strong>
+                                    <div class="small text-muted">{{ playlist.privacidad }} · {{ playlist.estado }}</div>
+                                </div>
+                                <span class="small text-muted">{{ playlist.fechacreacion|date:"d/m/Y" }}</span>
+                            </div>
+                        </a>
+                    {% empty %}
+                        <p class="text-muted mb-0">Todavía no has creado playlists.</p>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

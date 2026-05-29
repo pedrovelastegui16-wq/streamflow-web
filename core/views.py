@@ -1,0 +1,980 @@
+from datetime import date
+
+from django.contrib import messages
+from django.db import IntegrityError, connection
+from django.db.models import Count, Sum
+from django.db.utils import DatabaseError, OperationalError, ProgrammingError
+from django.http import HttpResponseForbidden
+from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
+
+from .decorators import role_required, session_login_required
+from .forms import (
+    AdminUserForm,
+    AlbumForm,
+    ArtistaForm,
+    CancionForm,
+    LoginForm,
+    PagoSimuladoForm,
+    PlaylistForm,
+    RegistroForm,
+    SuscripcionForm,
+)
+from .models import (
+    Album,
+    Artista,
+    Cancion,
+    Pago,
+    Playlist,
+    Recomendacion,
+    Regalia,
+    Reproduccion,
+    Suscripcion,
+    Usuario,
+)
+from .utils import (
+    calculate_end_date,
+    db_object_exists,
+    execute_procedure,
+    has_active_subscription,
+    plan_price,
+    query_rows,
+    query_value,
+)
+
+
+def current_user(request):
+    user_id = request.session.get("usuarioId")
+    if not user_id:
+        return None
+    try:
+        return Usuario.objects.get(usuarioid=user_id)
+    except Usuario.DoesNotExist:
+        return None
+
+
+def authenticate_streamflow(email, password):
+    try:
+        user = Usuario.objects.get(email=email.strip().lower(), estado="Activo")
+    except Usuario.DoesNotExist:
+        return None
+
+    stored_password = user.contrasena or ""
+    if stored_password == password:
+        return user
+
+    try:
+        from django.contrib.auth.hashers import check_password
+
+        if check_password(password, stored_password):
+            return user
+    except Exception:
+        return None
+
+    return None
+
+
+def store_user_session(request, user):
+    request.session["usuarioId"] = user.usuarioid
+    request.session["nombre"] = user.nombre
+    request.session["email"] = user.email
+    request.session["tipoUsuario"] = user.tipousuario
+
+
+def dashboard_name_for_role(role):
+    if role == "Administrador":
+        return "dashboard_admin"
+    if role == "Creador":
+        return "dashboard_creador"
+    return "dashboard_usuario"
+
+
+def safe_count(queryset):
+    try:
+        return queryset.count()
+    except Exception:
+        return 0
+
+
+def home(request):
+    if request.session.get("usuarioId"):
+        return redirect("dashboard_router")
+    return redirect("login")
+
+
+def login_view(request):
+    if request.session.get("usuarioId"):
+        return redirect("dashboard_router")
+
+    form = LoginForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        user = authenticate_streamflow(
+            form.cleaned_data["email"],
+            form.cleaned_data["password"],
+        )
+        if user:
+            store_user_session(request, user)
+            messages.success(request, f"Bienvenido, {user.nombre}.")
+            return redirect(dashboard_name_for_role(user.tipousuario))
+        messages.error(request, "Credenciales inválidas o usuario inactivo.")
+
+    return render(request, "core/login.html", {"form": form})
+
+
+def registro_view(request):
+    form = RegistroForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        try:
+            Usuario.objects.create(
+                nombre=form.cleaned_data["nombre"],
+                email=form.cleaned_data["email"],
+                contrasena=form.cleaned_data["contrasena"],
+                tipousuario=form.cleaned_data["tipousuario"],
+                pais=form.cleaned_data["pais"],
+                fecharegistro=timezone.now(),
+                estado="Activo",
+            )
+            messages.success(request, "Registro exitoso. Ya puedes iniciar sesión.")
+            return redirect("login")
+        except IntegrityError:
+            form.add_error("email", "Ya existe un usuario con ese correo.")
+        except DatabaseError as exc:
+            form.add_error(None, f"No fue posible registrar el usuario: {exc}")
+
+    return render(request, "core/registro.html", {"form": form})
+
+
+@session_login_required
+def logout_view(request):
+    request.session.flush()
+    messages.info(request, "Tu sesión se cerró correctamente.")
+    return redirect("login")
+
+
+@session_login_required
+def dashboard_router(request):
+    return redirect(dashboard_name_for_role(request.session.get("tipoUsuario")))
+
+
+def get_creator_artist(user):
+    artist = Artista.objects.filter(nombre=user.nombre).first()
+    if artist:
+        return artist
+
+    if user.tipousuario != "Creador":
+        return None
+
+    try:
+        return Artista.objects.create(
+            nombre=user.nombre,
+            pais=user.pais,
+            estado="Activo",
+            disquera=None,
+        )
+    except DatabaseError:
+        return Artista.objects.filter(nombre=user.nombre).first()
+
+
+@session_login_required
+@role_required("Usuario")
+def dashboard_usuario(request):
+    user = current_user(request)
+    canciones = Cancion.objects.select_related("album__artista").filter(estado="Activa")[:8]
+    playlists = Playlist.objects.filter(usuario_id=user.usuarioid, estado="Activa")[:5]
+    historial = Reproduccion.objects.select_related("cancion").filter(usuario_id=user.usuarioid)[:5]
+    recomendaciones = Recomendacion.objects.select_related("cancion__album__artista").filter(usuario_id=user.usuarioid)[:5]
+
+    context = {
+        "user_obj": user,
+        "canciones": canciones,
+        "playlists": playlists,
+        "historial": historial,
+        "recomendaciones": recomendaciones,
+        "subscription_active": has_active_subscription(user.usuarioid),
+        "stats": {
+            "catalogo": safe_count(Cancion.objects.filter(estado="Activa")),
+            "playlists": safe_count(Playlist.objects.filter(usuario_id=user.usuarioid, estado="Activa")),
+            "reproducciones": safe_count(Reproduccion.objects.filter(usuario_id=user.usuarioid)),
+            "likes": query_value(
+                "SELECT COUNT(*) FROM usuarios.Like_Cancion WHERE usuarioId = %s",
+                [user.usuarioid],
+                default=0,
+            ),
+        },
+    }
+    return render(request, "core/dashboard_usuario.html", context)
+
+
+@session_login_required
+@role_required("Usuario")
+def catalogo_canciones(request):
+    user = current_user(request)
+    canciones = Cancion.objects.select_related("album__artista").filter(estado="Activa")
+    playlists = Playlist.objects.filter(usuario_id=user.usuarioid, estado="Activa")
+    context = {
+        "canciones": canciones,
+        "playlists": playlists,
+        "subscription_active": has_active_subscription(user.usuarioid),
+    }
+    return render(request, "core/catalogo_canciones.html", context)
+
+
+@session_login_required
+@role_required("Usuario")
+def reproducir_cancion(request, cancion_id):
+    if request.method != "POST":
+        return HttpResponseForbidden("Método no permitido.")
+
+    user = current_user(request)
+    cancion = get_object_or_404(Cancion.objects.select_related("album__artista"), pk=cancion_id)
+    if cancion.estado != "Activa":
+        messages.error(request, "La canción está inactiva y no puede reproducirse.")
+        return redirect("catalogo_canciones")
+
+    duracion_escuchada = min(cancion.duracion, 30)
+    params = [user.usuarioid, cancion.cancionid, duracion_escuchada, user.pais or "Desconocido", "Web"]
+
+    try:
+        if db_object_exists("transacciones.sp_RegistrarReproduccion", ["P"]):
+            # Se prioriza el procedimiento almacenado real definido en SQL Server.
+            execute_procedure("transacciones.sp_RegistrarReproduccion", params)
+        else:
+            Reproduccion.objects.create(
+                usuario=user,
+                cancion=cancion,
+                fechahora=timezone.now(),
+                duracionescuchada=duracion_escuchada,
+                paisreproduccion=user.pais or "Desconocido",
+                dispositivo="Web",
+            )
+        messages.success(request, f"Canción reproducida: {cancion.titulo}.")
+    except DatabaseError as exc:
+        try:
+            Reproduccion.objects.create(
+                usuario=user,
+                cancion=cancion,
+                fechahora=timezone.now(),
+                duracionescuchada=duracion_escuchada,
+                paisreproduccion=user.pais or "Desconocido",
+                dispositivo="Web",
+            )
+            messages.success(request, f"Reproducción registrada con fallback directo. {cancion.titulo}")
+        except DatabaseError:
+            messages.error(request, f"No fue posible registrar la reproducción: {exc}")
+
+    return redirect(request.POST.get("next") or "catalogo_canciones")
+
+
+@session_login_required
+@role_required("Usuario")
+def dar_like_cancion(request, cancion_id):
+    if request.method != "POST":
+        return HttpResponseForbidden("Método no permitido.")
+
+    user = current_user(request)
+    cancion = get_object_or_404(Cancion, pk=cancion_id)
+
+    try:
+        if db_object_exists("usuarios.sp_DarLikeCancion", ["P"]):
+            # Se prioriza el procedimiento almacenado real para evitar duplicados.
+            execute_procedure("usuarios.sp_DarLikeCancion", [user.usuarioid, cancion.cancionid])
+        else:
+            LikeCancion.objects.get_or_create(usuario=user, cancion=cancion, defaults={"fechalike": timezone.now()})
+        messages.success(request, "Like registrado correctamente.")
+    except DatabaseError as exc:
+        messages.error(request, f"No se pudo registrar el like: {exc}")
+
+    return redirect(request.POST.get("next") or "catalogo_canciones")
+
+
+@session_login_required
+@role_required("Usuario")
+def seguir_artista(request, artista_id):
+    if request.method != "POST":
+        return HttpResponseForbidden("Método no permitido.")
+
+    user = current_user(request)
+    artista = get_object_or_404(Artista, pk=artista_id)
+
+    try:
+        if db_object_exists("usuarios.sp_SeguirArtista", ["P"]):
+            # Se usa el procedimiento real si existe para respetar reglas del servidor.
+            execute_procedure("usuarios.sp_SeguirArtista", [user.usuarioid, artista.artistaid])
+        else:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    IF NOT EXISTS (
+                        SELECT 1 FROM usuarios.Usuario_Artista
+                        WHERE usuarioId = %s AND artistaId = %s
+                    )
+                    INSERT INTO usuarios.Usuario_Artista (usuarioId, artistaId, fechaSeguimiento)
+                    VALUES (%s, %s, GETDATE())
+                    """,
+                    [user.usuarioid, artista.artistaid, user.usuarioid, artista.artistaid],
+                )
+        messages.success(request, f"Ahora sigues a {artista.nombre}.")
+    except DatabaseError as exc:
+        messages.error(request, f"No fue posible seguir al artista: {exc}")
+
+    return redirect(request.POST.get("next") or "catalogo_canciones")
+
+
+@session_login_required
+@role_required("Usuario")
+def playlists_view(request):
+    user = current_user(request)
+    form = PlaylistForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        try:
+            Playlist.objects.create(
+                nombre=form.cleaned_data["nombre"],
+                usuario=user,
+                fechacreacion=timezone.now(),
+                privacidad=form.cleaned_data["privacidad"],
+                estado="Activa",
+            )
+            messages.success(request, "Playlist creada correctamente.")
+            return redirect("playlists")
+        except DatabaseError as exc:
+            messages.error(request, f"No fue posible crear la playlist: {exc}")
+
+    playlists = Playlist.objects.filter(usuario_id=user.usuarioid, estado="Activa")
+    return render(request, "core/playlists.html", {"form": form, "playlists": playlists})
+
+
+@session_login_required
+@role_required("Usuario")
+def playlist_detalle(request, playlist_id):
+    user = current_user(request)
+    playlist = get_object_or_404(Playlist, pk=playlist_id, usuario_id=user.usuarioid)
+    canciones = query_rows(
+        """
+        SELECT
+            pc.playlistId,
+            pc.cancionId,
+            pc.orden,
+            c.titulo,
+            c.estado,
+            al.nombre AS album,
+            ar.nombre AS artista
+        FROM usuarios.Playlist_Cancion pc
+        INNER JOIN catalogo.Cancion c ON c.cancionId = pc.cancionId
+        INNER JOIN catalogo.Album al ON al.albumId = c.albumId
+        INNER JOIN catalogo.Artista ar ON ar.artistaId = al.artistaId
+        WHERE pc.playlistId = %s
+        ORDER BY COALESCE(pc.orden, 9999), c.titulo
+        """,
+        [playlist.playlistid],
+    )
+    catalogo = Cancion.objects.select_related("album__artista").filter(estado="Activa")
+    return render(
+        request,
+        "core/playlist_detalle.html",
+        {"playlist": playlist, "canciones": canciones, "catalogo": catalogo},
+    )
+
+
+@session_login_required
+@role_required("Usuario")
+def agregar_cancion_playlist(request, playlist_id, cancion_id):
+    if request.method != "POST":
+        return HttpResponseForbidden("Método no permitido.")
+
+    user = current_user(request)
+    playlist = get_object_or_404(Playlist, pk=playlist_id, usuario_id=user.usuarioid)
+    cancion = get_object_or_404(Cancion, pk=cancion_id)
+    orden = query_value(
+        "SELECT COALESCE(MAX(orden), 0) + 1 FROM usuarios.Playlist_Cancion WHERE playlistId = %s",
+        [playlist.playlistid],
+        default=1,
+    )
+
+    try:
+        if db_object_exists("usuarios.sp_AgregarCancionPlaylist", ["P"]):
+            # El procedimiento almacenado evita duplicados y conserva el comportamiento del servidor.
+            execute_procedure(
+                "usuarios.sp_AgregarCancionPlaylist",
+                [playlist.playlistid, cancion.cancionid, orden],
+            )
+        else:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    IF NOT EXISTS (
+                        SELECT 1 FROM usuarios.Playlist_Cancion
+                        WHERE playlistId = %s AND cancionId = %s
+                    )
+                    INSERT INTO usuarios.Playlist_Cancion (playlistId, cancionId, fechaAgregada, orden)
+                    VALUES (%s, %s, GETDATE(), %s)
+                    """,
+                    [playlist.playlistid, cancion.cancionid, playlist.playlistid, cancion.cancionid, orden],
+                )
+        messages.success(request, "Canción agregada a la playlist.")
+    except DatabaseError as exc:
+        messages.error(request, f"No se pudo agregar la canción: {exc}")
+
+    return redirect("playlist_detalle", playlist_id=playlist.playlistid)
+
+
+@session_login_required
+@role_required("Usuario")
+def mi_suscripcion(request):
+    user = current_user(request)
+    suscripcion = Suscripcion.objects.filter(usuario_id=user.usuarioid).order_by("-fechacreacion").first()
+    pagos = Pago.objects.filter(suscripcion__usuario_id=user.usuarioid)[:10]
+    suscripcion_form = SuscripcionForm()
+    pago_form = PagoSimuladoForm(initial={"monto": plan_price("Mensual")})
+    return render(
+        request,
+        "core/mi_suscripcion.html",
+        {
+            "suscripcion": suscripcion,
+            "pagos": pagos,
+            "suscripcion_form": suscripcion_form,
+            "pago_form": pago_form,
+            "subscription_active": has_active_subscription(user.usuarioid),
+        },
+    )
+
+
+@session_login_required
+@role_required("Usuario")
+def simular_pago(request):
+    if request.method != "POST":
+        return redirect("mi_suscripcion")
+
+    user = current_user(request)
+    suscripcion_form = SuscripcionForm(request.POST)
+    pago_form = PagoSimuladoForm(request.POST)
+
+    if not (suscripcion_form.is_valid() and pago_form.is_valid()):
+        messages.error(request, "Revisa los datos del plan y del pago.")
+        return redirect("mi_suscripcion")
+
+    if has_active_subscription(user.usuarioid):
+        messages.warning(request, "Ya tienes una suscripción activa.")
+        return redirect("mi_suscripcion")
+
+    tipo_plan = suscripcion_form.cleaned_data["tipoplan"]
+    hoy = date.today()
+    suscripcion = Suscripcion.objects.filter(usuario_id=user.usuarioid, estado__in=["Pendiente", "Cancelada", "Vencida"]).first()
+
+    try:
+        if suscripcion:
+            suscripcion.tipoplan = tipo_plan
+            suscripcion.estado = "Pendiente"
+            suscripcion.fechainicio = hoy
+            suscripcion.fechafin = calculate_end_date(tipo_plan, hoy)
+            suscripcion.save()
+        else:
+            suscripcion = Suscripcion.objects.create(
+                usuario=user,
+                tipoplan=tipo_plan,
+                estado="Pendiente",
+                fechainicio=hoy,
+                fechafin=calculate_end_date(tipo_plan, hoy),
+                fechacreacion=timezone.now(),
+            )
+
+        monto = pago_form.cleaned_data["monto"]
+        metodo_pago = pago_form.cleaned_data["metodopago"]
+        estado_pago = pago_form.cleaned_data["estadopago"]
+
+        if db_object_exists("transacciones.sp_RegistrarPago", ["P"]):
+            # Se usa el procedimiento del servidor para mantener la activación según estado del pago.
+            execute_procedure(
+                "transacciones.sp_RegistrarPago",
+                [suscripcion.suscripcionid, monto, metodo_pago, estado_pago],
+            )
+        else:
+            Pago.objects.create(
+                suscripcion=suscripcion,
+                monto=monto,
+                fechapago=timezone.now(),
+                metodopago=metodo_pago,
+                estadopago=estado_pago,
+            )
+            suscripcion.estado = "Activa" if estado_pago == "Aprobado" else "Pendiente"
+            suscripcion.save()
+
+        if estado_pago == "Aprobado":
+            messages.success(request, "Suscripción activada correctamente.")
+        elif estado_pago == "Fallido":
+            messages.error(request, "Pago fallido. La suscripción quedó pendiente.")
+        else:
+            messages.info(request, "Pago registrado en estado pendiente.")
+    except DatabaseError as exc:
+        messages.error(request, f"No fue posible procesar el pago: {exc}")
+
+    return redirect("mi_suscripcion")
+
+
+def user_report_context(usuario_id):
+    historial = []
+    top_canciones = []
+    top_artistas = []
+    top_generos = []
+    total_tiempo = 0
+
+    try:
+        if db_object_exists("reportes.sp_ReporteUsuario", ["P"]):
+            historial = execute_procedure("reportes.sp_ReporteUsuario", [usuario_id], fetch=True)
+        else:
+            historial = query_rows(
+                """
+                SELECT c.titulo AS cancion, r.fechaHora, r.duracionEscuchada, r.dispositivo
+                FROM transacciones.Reproduccion r
+                INNER JOIN catalogo.Cancion c ON c.cancionId = r.cancionId
+                WHERE r.usuarioId = %s
+                ORDER BY r.fechaHora DESC
+                """,
+                [usuario_id],
+            )
+    except DatabaseError:
+        historial = []
+
+    try:
+        top_canciones = query_rows(
+            """
+            SELECT TOP 5 c.titulo, COUNT(*) AS total
+            FROM transacciones.Reproduccion r
+            INNER JOIN catalogo.Cancion c ON c.cancionId = r.cancionId
+            WHERE r.usuarioId = %s
+            GROUP BY c.titulo
+            ORDER BY total DESC
+            """,
+            [usuario_id],
+        )
+        top_artistas = query_rows(
+            """
+            SELECT TOP 5 ar.nombre AS artista, COUNT(*) AS total
+            FROM transacciones.Reproduccion r
+            INNER JOIN catalogo.Cancion c ON c.cancionId = r.cancionId
+            INNER JOIN catalogo.Album al ON al.albumId = c.albumId
+            INNER JOIN catalogo.Artista ar ON ar.artistaId = al.artistaId
+            WHERE r.usuarioId = %s
+            GROUP BY ar.nombre
+            ORDER BY total DESC
+            """,
+            [usuario_id],
+        )
+
+        if db_object_exists("reportes.sp_GenerosMasEscuchados", ["P"]):
+            rows = execute_procedure("reportes.sp_GenerosMasEscuchados", fetch=True)
+            user_song_ids = [row["cancionId"] for row in query_rows("SELECT cancionId FROM transacciones.Reproduccion WHERE usuarioId = %s", [usuario_id])]
+            top_generos = rows if not user_song_ids else query_rows(
+                """
+                SELECT TOP 5 g.nombre AS genero, COUNT(*) AS totalReproducciones
+                FROM transacciones.Reproduccion r
+                INNER JOIN catalogo.Cancion_Genero cg ON cg.cancionId = r.cancionId
+                INNER JOIN catalogo.Genero g ON g.generoId = cg.generoId
+                WHERE r.usuarioId = %s
+                GROUP BY g.nombre
+                ORDER BY totalReproducciones DESC
+                """,
+                [usuario_id],
+            )
+        else:
+            top_generos = query_rows(
+                """
+                SELECT TOP 5 g.nombre AS genero, COUNT(*) AS total
+                FROM transacciones.Reproduccion r
+                INNER JOIN catalogo.Cancion_Genero cg ON cg.cancionId = r.cancionId
+                INNER JOIN catalogo.Genero g ON g.generoId = cg.generoId
+                WHERE r.usuarioId = %s
+                GROUP BY g.nombre
+                ORDER BY total DESC
+                """,
+                [usuario_id],
+            )
+
+        total_tiempo = query_value(
+            "SELECT COALESCE(SUM(duracionEscuchada), 0) FROM transacciones.Reproduccion WHERE usuarioId = %s",
+            [usuario_id],
+            default=0,
+        )
+    except DatabaseError:
+        pass
+
+    return {
+        "historial_usuario": historial,
+        "top_canciones_usuario": top_canciones,
+        "top_artistas_usuario": top_artistas,
+        "top_generos_usuario": top_generos,
+        "tiempo_total_usuario": total_tiempo or 0,
+    }
+
+
+@session_login_required
+@role_required("Creador")
+def dashboard_creador(request):
+    user = current_user(request)
+    artista = get_creator_artist(user)
+    albumes = Album.objects.filter(artista=artista) if artista else Album.objects.none()
+    canciones = Cancion.objects.select_related("album").filter(album__artista=artista) if artista else Cancion.objects.none()
+    metrics = creator_metrics(artista.artistaid if artista else None)
+    return render(
+        request,
+        "core/dashboard_creador.html",
+        {
+            "artista": artista,
+            "albumes": albumes[:5],
+            "canciones": canciones[:5],
+            "stats": {
+                "albumes": safe_count(albumes),
+                "canciones": safe_count(canciones),
+                "reproducciones": metrics["reproducciones_totales"],
+                "regalias": metrics["regalias_totales"],
+            },
+            "metrics": metrics,
+        },
+    )
+
+
+def creator_metrics(artista_id):
+    if not artista_id:
+        return {
+            "reproducciones_totales": 0,
+            "reproducciones_por_cancion": [],
+            "top_canciones": [],
+            "paises": [],
+            "regalias": [],
+            "regalias_totales": 0,
+        }
+
+    try:
+        top_canciones = (
+            execute_procedure("reportes.sp_TopCancionesPorArtista", [artista_id], fetch=True)
+            if db_object_exists("reportes.sp_TopCancionesPorArtista", ["P"])
+            else []
+        )
+    except DatabaseError:
+        top_canciones = []
+
+    reproducciones_por_cancion = query_rows(
+        """
+        SELECT c.titulo, COUNT(r.reproduccionId) AS total
+        FROM catalogo.Cancion c
+        INNER JOIN catalogo.Album al ON al.albumId = c.albumId
+        LEFT JOIN transacciones.Reproduccion r ON r.cancionId = c.cancionId
+        WHERE al.artistaId = %s
+        GROUP BY c.titulo
+        ORDER BY total DESC
+        """,
+        [artista_id],
+    )
+    paises = query_rows(
+        """
+        SELECT TOP 10 r.paisReproduccion, COUNT(*) AS total
+        FROM transacciones.Reproduccion r
+        INNER JOIN catalogo.Cancion c ON c.cancionId = r.cancionId
+        INNER JOIN catalogo.Album al ON al.albumId = c.albumId
+        WHERE al.artistaId = %s
+        GROUP BY r.paisReproduccion
+        ORDER BY total DESC
+        """,
+        [artista_id],
+    )
+    regalias = (
+        query_rows("SELECT * FROM reportes.vw_RegaliasPorArtista WHERE artistaId = %s", [artista_id])
+        if db_object_exists("reportes.vw_RegaliasPorArtista", ["V"])
+        else query_rows(
+            """
+            SELECT rg.estadoPago, SUM(rg.montoTotal) AS totalRegalias, SUM(rg.totalReproducciones) AS totalReproducciones
+            FROM transacciones.Regalia rg
+            WHERE rg.artistaId = %s
+            GROUP BY rg.estadoPago
+            """,
+            [artista_id],
+        )
+    )
+
+    reproducciones_totales = sum((row.get("total") or row.get("totalReproducciones") or 0) for row in reproducciones_por_cancion)
+    regalias_totales = sum((row.get("totalRegalias") or row.get("montoTotal") or 0) for row in regalias)
+    return {
+        "reproducciones_totales": reproducciones_totales,
+        "reproducciones_por_cancion": reproducciones_por_cancion,
+        "top_canciones": top_canciones or reproducciones_por_cancion[:5],
+        "paises": paises,
+        "regalias": regalias,
+        "regalias_totales": regalias_totales,
+    }
+
+
+@session_login_required
+@role_required("Creador", "Administrador")
+def creador_albumes(request):
+    user = current_user(request)
+    is_admin = user.tipousuario == "Administrador"
+    artista = None if is_admin else get_creator_artist(user)
+    artist_queryset = Artista.objects.all() if is_admin else None
+    form = AlbumForm(request.POST or None, artist_queryset=artist_queryset)
+    if request.method == "POST" and form.is_valid():
+        try:
+            album = form.save(commit=False)
+            album.artista = form.cleaned_data["artista"] if is_admin else artista
+            if not album.artista:
+                messages.error(request, "Selecciona un artista válido para el álbum.")
+                return redirect("creador_albumes")
+            album.save()
+            messages.success(request, "Álbum creado correctamente.")
+            return redirect("creador_albumes")
+        except DatabaseError as exc:
+            messages.error(request, f"No se pudo crear el álbum: {exc}")
+
+    albumes = Album.objects.select_related("artista").all() if is_admin else Album.objects.filter(artista=artista)
+    return render(
+        request,
+        "core/creador_albumes.html",
+        {"form": form, "albumes": albumes, "artista": artista, "is_admin_catalog": is_admin},
+    )
+
+
+@session_login_required
+@role_required("Creador", "Administrador")
+def editar_album(request, album_id):
+    user = current_user(request)
+    is_admin = user.tipousuario == "Administrador"
+    artista = None if is_admin else get_creator_artist(user)
+    artist_queryset = Artista.objects.all() if is_admin else None
+    album = get_object_or_404(Album, pk=album_id) if is_admin else get_object_or_404(Album, pk=album_id, artista=artista)
+    initial = {"artista": album.artista} if is_admin else None
+    form = AlbumForm(request.POST or None, instance=album, artist_queryset=artist_queryset, initial=initial)
+    if request.method == "POST" and form.is_valid():
+        try:
+            album = form.save(commit=False)
+            if is_admin and form.cleaned_data["artista"]:
+                album.artista = form.cleaned_data["artista"]
+            album.save()
+            messages.success(request, "Álbum actualizado.")
+            return redirect("creador_albumes")
+        except DatabaseError as exc:
+            messages.error(request, f"No se pudo actualizar el álbum: {exc}")
+
+    return render(request, "core/form_page.html", {"form": form, "title": "Editar álbum", "back_url": "creador_albumes"})
+
+
+@session_login_required
+@role_required("Creador", "Administrador")
+def creador_canciones(request):
+    user = current_user(request)
+    is_admin = user.tipousuario == "Administrador"
+    artista = None if is_admin else get_creator_artist(user)
+    albumes = Album.objects.select_related("artista").all() if is_admin else Album.objects.filter(artista=artista)
+    form = CancionForm(request.POST or None, album_queryset=albumes)
+
+    if request.method == "POST" and form.is_valid():
+        try:
+            form.save()
+            messages.success(request, "Canción creada correctamente.")
+            return redirect("creador_canciones")
+        except DatabaseError as exc:
+            messages.error(request, f"No se pudo crear la canción: {exc}")
+
+    canciones = Cancion.objects.select_related("album__artista").all() if is_admin else Cancion.objects.select_related("album").filter(album__artista=artista)
+    return render(
+        request,
+        "core/creador_canciones.html",
+        {"form": form, "canciones": canciones, "albumes": albumes, "artista": artista, "is_admin_catalog": is_admin},
+    )
+
+
+@session_login_required
+@role_required("Creador", "Administrador")
+def editar_cancion(request, cancion_id):
+    user = current_user(request)
+    is_admin = user.tipousuario == "Administrador"
+    artista = None if is_admin else get_creator_artist(user)
+    albumes = Album.objects.all() if is_admin else Album.objects.filter(artista=artista)
+    cancion = get_object_or_404(Cancion, pk=cancion_id) if is_admin else get_object_or_404(Cancion, pk=cancion_id, album__artista=artista)
+    form = CancionForm(request.POST or None, instance=cancion, album_queryset=albumes)
+    if request.method == "POST" and form.is_valid():
+        try:
+            form.save()
+            messages.success(request, "Canción actualizada.")
+            return redirect("creador_canciones")
+        except DatabaseError as exc:
+            messages.error(request, f"No se pudo actualizar la canción: {exc}")
+
+    return render(request, "core/form_page.html", {"form": form, "title": "Editar canción", "back_url": "creador_canciones"})
+
+
+@session_login_required
+@role_required("Creador", "Administrador")
+def cambiar_estado_cancion(request, cancion_id):
+    if request.method != "POST":
+        return redirect("creador_canciones")
+
+    user = current_user(request)
+    is_admin = user.tipousuario == "Administrador"
+    artista = None if is_admin else get_creator_artist(user)
+    cancion = get_object_or_404(Cancion, pk=cancion_id) if is_admin else get_object_or_404(Cancion, pk=cancion_id, album__artista=artista)
+    cancion.estado = "Inactiva" if cancion.estado == "Activa" else "Activa"
+    try:
+        cancion.save()
+        messages.success(request, f"Estado actualizado a {cancion.estado}.")
+    except DatabaseError as exc:
+        messages.error(request, f"No se pudo cambiar el estado: {exc}")
+    return redirect("creador_canciones")
+
+
+@session_login_required
+@role_required("Administrador")
+def dashboard_admin(request):
+    recent_users = Usuario.objects.all()[:5]
+    recent_payments = Pago.objects.select_related("suscripcion__usuario")[:5]
+    top_canciones = (
+        query_rows("SELECT TOP 5 * FROM reportes.vw_TopCanciones ORDER BY totalReproducciones DESC")
+        if db_object_exists("reportes.vw_TopCanciones", ["V"])
+        else []
+    )
+    context = {
+        "recent_users": recent_users,
+        "recent_payments": recent_payments,
+        "top_canciones": top_canciones,
+        "stats": {
+            "usuarios": safe_count(Usuario.objects.all()),
+            "artistas": safe_count(Artista.objects.all()),
+            "albumes": safe_count(Album.objects.all()),
+            "canciones": safe_count(Cancion.objects.all()),
+            "suscripciones": safe_count(Suscripcion.objects.all()),
+            "pagos": safe_count(Pago.objects.all()),
+            "regalias": safe_count(Regalia.objects.all()),
+        },
+    }
+    return render(request, "core/dashboard_admin.html", context)
+
+
+@session_login_required
+@role_required("Administrador")
+def admin_usuarios(request):
+    form = AdminUserForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        try:
+            Usuario.objects.create(
+                nombre=form.cleaned_data["nombre"],
+                email=form.cleaned_data["email"],
+                contrasena=form.cleaned_data["contrasena"] or "temporal123",
+                tipousuario=form.cleaned_data["tipousuario"],
+                pais=form.cleaned_data["pais"],
+                estado=form.cleaned_data["estado"],
+                fecharegistro=timezone.now(),
+            )
+            messages.success(request, "Usuario creado desde administración.")
+            return redirect("admin_usuarios")
+        except IntegrityError:
+            form.add_error("email", "Ya existe un usuario con ese correo.")
+        except DatabaseError as exc:
+            messages.error(request, f"No fue posible crear el usuario: {exc}")
+
+    usuarios = Usuario.objects.all()
+    return render(request, "core/admin_usuarios.html", {"form": form, "usuarios": usuarios})
+
+
+@session_login_required
+@role_required("Administrador")
+def editar_usuario(request, usuario_id):
+    usuario = get_object_or_404(Usuario, pk=usuario_id)
+    initial = {
+        "nombre": usuario.nombre,
+        "email": usuario.email,
+        "tipousuario": usuario.tipousuario,
+        "pais": usuario.pais,
+        "estado": usuario.estado,
+    }
+    form = AdminUserForm(request.POST or None, initial=initial)
+    if request.method == "POST" and form.is_valid():
+        try:
+            usuario.nombre = form.cleaned_data["nombre"]
+            usuario.email = form.cleaned_data["email"]
+            if form.cleaned_data["contrasena"]:
+                usuario.contrasena = form.cleaned_data["contrasena"]
+            usuario.tipousuario = form.cleaned_data["tipousuario"]
+            usuario.pais = form.cleaned_data["pais"]
+            usuario.estado = form.cleaned_data["estado"]
+            usuario.save()
+            messages.success(request, "Usuario actualizado.")
+            return redirect("admin_usuarios")
+        except DatabaseError as exc:
+            messages.error(request, f"No se pudo actualizar el usuario: {exc}")
+
+    return render(request, "core/form_page.html", {"form": form, "title": "Editar usuario", "back_url": "admin_usuarios"})
+
+
+@session_login_required
+@role_required("Administrador")
+def eliminar_usuario(request, usuario_id):
+    if request.method != "POST":
+        return redirect("admin_usuarios")
+    usuario = get_object_or_404(Usuario, pk=usuario_id)
+    try:
+        usuario.delete()
+        messages.success(request, "Usuario eliminado.")
+    except DatabaseError as exc:
+        messages.error(request, f"No se pudo eliminar el usuario: {exc}")
+    return redirect("admin_usuarios")
+
+
+@session_login_required
+@role_required("Administrador")
+def gestionar_artistas(request):
+    form = ArtistaForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        try:
+            form.save()
+            messages.success(request, "Artista creado.")
+            return redirect("gestionar_artistas")
+        except DatabaseError as exc:
+            messages.error(request, f"No se pudo crear el artista: {exc}")
+
+    artistas = Artista.objects.select_related("disquera").all()
+    return render(request, "core/gestionar_artistas.html", {"form": form, "artistas": artistas})
+
+
+@session_login_required
+@role_required("Administrador")
+def reportes_view(request):
+    user = current_user(request)
+    role = user.tipousuario if user else None
+    context = {"role": role}
+
+    if role == "Usuario":
+        context.update(user_report_context(user.usuarioid))
+
+    if role == "Creador":
+        artista = get_creator_artist(user)
+        context["metrics"] = creator_metrics(artista.artistaid if artista else None)
+        context["artista"] = artista
+
+    if role == "Administrador":
+        try:
+            context["ingresos"] = (
+                query_rows("SELECT * FROM reportes.vw_IngresosSuscripciones")
+                if db_object_exists("reportes.vw_IngresosSuscripciones", ["V"])
+                else []
+            )
+            context["reproducciones_pais"] = (
+                query_rows("SELECT * FROM reportes.vw_ReproduccionesPorPais ORDER BY totalReproducciones DESC")
+                if db_object_exists("reportes.vw_ReproduccionesPorPais", ["V"])
+                else []
+            )
+            context["canciones_populares"] = (
+                query_rows("SELECT TOP 10 * FROM reportes.vw_TopCanciones ORDER BY totalReproducciones DESC")
+                if db_object_exists("reportes.vw_TopCanciones", ["V"])
+                else []
+            )
+            context["suscripciones"] = Suscripcion.objects.select_related("usuario").all()[:20]
+            context["pagos"] = Pago.objects.select_related("suscripcion__usuario").all()[:20]
+            context["regalias"] = Regalia.objects.select_related("artista", "cancion").all()[:20]
+            context["usuarios_activos_periodo"] = []
+            if db_object_exists("reportes.sp_UsuariosActivosPorPeriodo", ["P"]):
+                context["usuarios_activos_periodo"] = execute_procedure(
+                    "reportes.sp_UsuariosActivosPorPeriodo",
+                    [date.today().replace(day=1), date.today()],
+                    fetch=True,
+                )
+        except DatabaseError:
+            pass
+
+    return render(request, "core/reportes.html", context)
