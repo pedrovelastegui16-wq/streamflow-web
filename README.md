@@ -139,7 +139,6 @@ Ejecuta en este orden:
 
 1. `Script_Creacion.sql`
 2. `Procedure1.sql`
-3. `sql/streamflow_notificaciones.sql`
 
 ### 6.2 Qué crea cada script
 
@@ -164,13 +163,6 @@ Complementa la base con algunos objetos adicionales usados por la app, por ejemp
 - procedimientos extra para playlists
 - vistas adicionales para reportes
 
-#### `sql/streamflow_notificaciones.sql`
-
-Script adicional del proyecto para crear la tabla:
-
-- `usuarios.Notificacion`
-
-Esta tabla permite persistir notificaciones internas dentro de la plataforma.
 
 ## 7. Configuración de Django
 
