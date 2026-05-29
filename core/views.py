@@ -2,9 +2,8 @@ from datetime import date
 
 from django.contrib import messages
 from django.db import IntegrityError, connection
-from django.db.models import Count, Sum
 from django.db.utils import DatabaseError, OperationalError, ProgrammingError
-from django.http import HttpResponseForbidden
+from django.http import HttpResponse, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 
@@ -19,6 +18,7 @@ from .forms import (
     LoginForm,
     PagoSimuladoForm,
     PlaylistForm,
+    ReportePeriodoForm,
     RegistroForm,
     SuscripcionForm,
 )
@@ -26,6 +26,8 @@ from .models import (
     Album,
     Artista,
     Cancion,
+    LikeCancion,
+    Notificacion,
     Pago,
     Playlist,
     Recomendacion,
@@ -36,12 +38,18 @@ from .models import (
 )
 from .utils import (
     calculate_end_date,
+    create_notification,
     db_object_exists,
     execute_procedure,
+    get_active_subscription,
+    get_latest_subscription,
     has_active_subscription,
+    list_notifications,
+    mark_notifications_as_read,
     plan_price,
     query_rows,
     query_value,
+    table_exists,
 )
 
 
@@ -53,6 +61,46 @@ def current_user(request):
         return Usuario.objects.get(usuarioid=user_id)
     except Usuario.DoesNotExist:
         return None
+
+
+def notify_user(request, usuario_id, titulo, mensaje, tipo="info", referencia_tipo=None, referencia_id=None):
+    try:
+        created = create_notification(usuario_id, titulo, mensaje, tipo, referencia_tipo, referencia_id)
+        if request and request.session.get("usuarioId") == usuario_id:
+            notifier = {
+                "success": messages.success,
+                "warning": messages.warning,
+                "error": messages.error,
+            }.get(tipo, messages.info)
+            notifier(request, mensaje)
+        return created
+    except DatabaseError:
+        if request and request.session.get("usuarioId") == usuario_id:
+            messages.info(request, mensaje)
+        return False
+
+
+def sync_subscription_status(request, user):
+    if not user:
+        return None
+    subscription = Suscripcion.objects.filter(usuario_id=user.usuarioid).order_by("-fechacreacion").first()
+    if not subscription:
+        return None
+
+    today = date.today()
+    if subscription.estado == "Activa" and subscription.fechafin and subscription.fechafin < today:
+        subscription.estado = "Vencida"
+        subscription.save()
+        notify_user(
+            request,
+            user.usuarioid,
+            "Suscripción vencida",
+            "Tu suscripción pasó a estado vencida.",
+            "warning",
+            "suscripcion",
+            subscription.suscripcionid,
+        )
+    return subscription
 
 
 def authenticate_streamflow(email, password):
@@ -208,10 +256,44 @@ def get_creator_artist(user):
         return Artista.objects.filter(nombre=user.nombre).first()
 
 
+def create_direct_payment(subscription_id, amount, method, status):
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            INSERT INTO transacciones.Pago
+                (suscripcionId, monto, fechaPago, metodoPago, estadoPago)
+            VALUES
+                (%s, %s, GETDATE(), %s, %s)
+            """,
+            [subscription_id, amount, method, status],
+        )
+
+
+def notify_followers_new_release(artista_id, titulo_lanzamiento, referencia_tipo):
+    followers = query_rows(
+        """
+        SELECT usuarioId
+        FROM usuarios.Usuario_Artista
+        WHERE artistaId = %s
+        """,
+        [artista_id],
+    )
+    for follower in followers:
+        create_notification(
+            follower["usuarioId"],
+            "Nuevo lanzamiento",
+            f"Hay un nuevo lanzamiento de un artista que sigues: {titulo_lanzamiento}.",
+            "info",
+            referencia_tipo,
+            artista_id,
+        )
+
+
 @session_login_required
 @role_required("Usuario")
 def dashboard_usuario(request):
     user = current_user(request)
+    sync_subscription_status(request, user)
     canciones = visible_song_queryset()[:8]
     playlists = Playlist.objects.filter(usuario_id=user.usuarioid, estado="Activa")[:5]
     historial = Reproduccion.objects.select_related("cancion").filter(usuario_id=user.usuarioid)[:5]
@@ -224,6 +306,7 @@ def dashboard_usuario(request):
         "historial": historial,
         "recomendaciones": recomendaciones,
         "subscription_active": has_active_subscription(user.usuarioid),
+        "latest_subscription": get_latest_subscription(user.usuarioid),
         "stats": {
             "catalogo": safe_count(visible_song_queryset()),
             "playlists": safe_count(Playlist.objects.filter(usuario_id=user.usuarioid, estado="Activa")),
@@ -242,6 +325,7 @@ def dashboard_usuario(request):
 @role_required("Usuario")
 def catalogo_canciones(request):
     user = current_user(request)
+    sync_subscription_status(request, user)
     canciones = visible_song_queryset()
     playlists = Playlist.objects.filter(usuario_id=user.usuarioid, estado="Activa")
     context = {
@@ -250,6 +334,36 @@ def catalogo_canciones(request):
         "subscription_active": has_active_subscription(user.usuarioid),
     }
     return render(request, "core/catalogo_canciones.html", context)
+
+
+@session_login_required
+@role_required("Usuario")
+def descargar_cancion(request, cancion_id):
+    user = current_user(request)
+    sync_subscription_status(request, user)
+    cancion = get_object_or_404(Cancion.objects.select_related("album__artista"), pk=cancion_id)
+    if not has_active_subscription(user.usuarioid):
+        messages.error(request, "Los usuarios Free no pueden descargar canciones.")
+        return redirect("catalogo_canciones")
+
+    contenido = (
+        f"StreamFlow Premium Download\n"
+        f"Cancion: {cancion.titulo}\n"
+        f"Artista: {cancion.album.artista.nombre}\n"
+        f"Album: {cancion.album.nombre}\n"
+    )
+    response = HttpResponse(contenido, content_type="text/plain; charset=utf-8")
+    response["Content-Disposition"] = f'attachment; filename="{cancion.titulo}.txt"'
+    notify_user(
+        request,
+        user.usuarioid,
+        "Descarga iniciada",
+        f"Se preparó la descarga simulada de {cancion.titulo}.",
+        "success",
+        "cancion",
+        cancion.cancionid,
+    )
+    return response
 
 
 @session_login_required
@@ -560,10 +674,10 @@ def mover_cancion_playlist(request, playlist_id, cancion_id):
 @role_required("Usuario")
 def mi_suscripcion(request):
     user = current_user(request)
-    suscripcion = Suscripcion.objects.filter(usuario_id=user.usuarioid).order_by("-fechacreacion").first()
+    suscripcion = sync_subscription_status(request, user)
     pagos = Pago.objects.filter(suscripcion__usuario_id=user.usuarioid)[:10]
     suscripcion_form = SuscripcionForm()
-    pago_form = PagoSimuladoForm(initial={"monto": plan_price("Mensual")})
+    pago_form = PagoSimuladoForm()
     return render(
         request,
         "core/mi_suscripcion.html",
@@ -573,6 +687,11 @@ def mi_suscripcion(request):
             "suscripcion_form": suscripcion_form,
             "pago_form": pago_form,
             "subscription_active": has_active_subscription(user.usuarioid),
+            "plan_prices": {
+                "Mensual": plan_price("Mensual"),
+                "Trimestral": plan_price("Trimestral"),
+                "Anual": plan_price("Anual"),
+            },
         },
     )
 
@@ -591,12 +710,29 @@ def simular_pago(request):
         messages.error(request, "Revisa los datos del plan y del pago.")
         return redirect("mi_suscripcion")
 
-    if has_active_subscription(user.usuarioid):
-        messages.warning(request, "Ya tienes una suscripción activa.")
-        return redirect("mi_suscripcion")
-
     tipo_plan = suscripcion_form.cleaned_data["tipoplan"]
     hoy = date.today()
+    monto = plan_price(tipo_plan)
+    metodo_pago = pago_form.cleaned_data["metodopago"]
+    estado_pago = pago_form.cleaned_data["estadopago"]
+    active_subscription = sync_subscription_status(request, user)
+
+    if active_subscription and active_subscription.estado == "Activa":
+        try:
+            create_direct_payment(active_subscription.suscripcionid, monto, metodo_pago, "Fallido")
+            notify_user(
+                request,
+                user.usuarioid,
+                "Pago rechazado",
+                "Ya tienes una suscripción activa; el nuevo intento de pago se registró como fallido.",
+                "error",
+                "suscripcion",
+                active_subscription.suscripcionid,
+            )
+        except DatabaseError as exc:
+            messages.error(request, f"No fue posible registrar el pago fallido: {exc}")
+        return redirect("mi_suscripcion")
+
     suscripcion = Suscripcion.objects.filter(usuario_id=user.usuarioid, estado__in=["Pendiente", "Cancelada", "Vencida"]).first()
 
     try:
@@ -616,10 +752,6 @@ def simular_pago(request):
                 fechacreacion=timezone.now(),
             )
 
-        monto = pago_form.cleaned_data["monto"]
-        metodo_pago = pago_form.cleaned_data["metodopago"]
-        estado_pago = pago_form.cleaned_data["estadopago"]
-
         if db_object_exists("transacciones.sp_RegistrarPago", ["P"]):
             # Se usa el procedimiento del servidor para mantener la activación según estado del pago.
             execute_procedure(
@@ -638,23 +770,86 @@ def simular_pago(request):
             suscripcion.save()
 
         if estado_pago == "Aprobado":
-            messages.success(request, "Suscripción activada correctamente.")
+            notify_user(
+                request,
+                user.usuarioid,
+                "Suscripción Premium activa",
+                f"Tu plan {tipo_plan} se activó correctamente. Ahora eres usuario Premium.",
+                "success",
+                "suscripcion",
+                suscripcion.suscripcionid,
+            )
         elif estado_pago == "Fallido":
-            messages.error(request, "Pago fallido. La suscripción quedó pendiente.")
+            notify_user(
+                request,
+                user.usuarioid,
+                "Pago fallido",
+                "El pago falló y la suscripción quedó pendiente.",
+                "error",
+                "suscripcion",
+                suscripcion.suscripcionid,
+            )
         else:
-            messages.info(request, "Pago registrado en estado pendiente.")
+            notify_user(
+                request,
+                user.usuarioid,
+                "Pago pendiente",
+                "El pago quedó registrado en estado pendiente.",
+                "info",
+                "suscripcion",
+                suscripcion.suscripcionid,
+            )
     except DatabaseError as exc:
         messages.error(request, f"No fue posible procesar el pago: {exc}")
 
     return redirect("mi_suscripcion")
 
 
-def user_report_context(usuario_id):
+@session_login_required
+@role_required("Usuario")
+def cancelar_suscripcion(request):
+    if request.method != "POST":
+        return redirect("mi_suscripcion")
+
+    user = current_user(request)
+    suscripcion = Suscripcion.objects.filter(usuario_id=user.usuarioid, estado="Activa").order_by("-fechacreacion").first()
+    if not suscripcion:
+        messages.warning(request, "No tienes una suscripción activa para cancelar.")
+        return redirect("mi_suscripcion")
+
+    try:
+        suscripcion.estado = "Cancelada"
+        suscripcion.save()
+        notify_user(
+            request,
+            user.usuarioid,
+            "Suscripción cancelada",
+            "Tu suscripción fue cancelada correctamente.",
+            "warning",
+            "suscripcion",
+            suscripcion.suscripcionid,
+        )
+    except DatabaseError as exc:
+        messages.error(request, f"No se pudo cancelar la suscripción: {exc}")
+
+    return redirect("mi_suscripcion")
+
+
+def user_report_context(usuario_id, fecha_inicio=None, fecha_fin=None):
     historial = []
+    historial_filtrado = []
     top_canciones = []
     top_artistas = []
     top_generos = []
+    liked_songs = []
     total_tiempo = 0
+    recomendaciones = []
+
+    params = [usuario_id]
+    date_clause = ""
+    if fecha_inicio and fecha_fin:
+        date_clause = " AND CAST(r.fechaHora AS DATE) BETWEEN %s AND %s"
+        params.extend([fecha_inicio, fecha_fin])
 
     try:
         if db_object_exists("reportes.sp_ReporteUsuario", ["P"]):
@@ -685,8 +880,20 @@ def user_report_context(usuario_id):
                 """,
                 [usuario_id],
             )
+            if fecha_inicio and fecha_fin:
+                historial_filtrado = query_rows(
+                    """
+                    SELECT *
+                    FROM reportes.vw_HistorialReproducciones
+                    WHERE usuarioId = %s
+                      AND CAST(fechaHora AS DATE) BETWEEN %s AND %s
+                    ORDER BY fechaHora DESC
+                    """,
+                    [usuario_id, fecha_inicio, fecha_fin],
+                )
     except DatabaseError:
         historial_vista = []
+        historial_filtrado = []
 
     try:
         top_canciones = query_rows(
@@ -695,10 +902,11 @@ def user_report_context(usuario_id):
             FROM transacciones.Reproduccion r
             INNER JOIN catalogo.Cancion c ON c.cancionId = r.cancionId
             WHERE r.usuarioId = %s
+            """ + date_clause + """
             GROUP BY c.titulo
             ORDER BY total DESC
             """,
-            [usuario_id],
+            params,
         )
         top_artistas = query_rows(
             """
@@ -708,10 +916,11 @@ def user_report_context(usuario_id):
             INNER JOIN catalogo.Album al ON al.albumId = c.albumId
             INNER JOIN catalogo.Artista ar ON ar.artistaId = al.artistaId
             WHERE r.usuarioId = %s
+            """ + date_clause + """
             GROUP BY ar.nombre
             ORDER BY total DESC
             """,
-            [usuario_id],
+            params,
         )
 
         if db_object_exists("reportes.sp_GenerosMasEscuchados", ["P"]):
@@ -724,10 +933,11 @@ def user_report_context(usuario_id):
                 INNER JOIN catalogo.Cancion_Genero cg ON cg.cancionId = r.cancionId
                 INNER JOIN catalogo.Genero g ON g.generoId = cg.generoId
                 WHERE r.usuarioId = %s
+                """ + date_clause + """
                 GROUP BY g.nombre
                 ORDER BY totalReproducciones DESC
                 """,
-                [usuario_id],
+                params,
             )
         else:
             top_generos = query_rows(
@@ -737,16 +947,41 @@ def user_report_context(usuario_id):
                 INNER JOIN catalogo.Cancion_Genero cg ON cg.cancionId = r.cancionId
                 INNER JOIN catalogo.Genero g ON g.generoId = cg.generoId
                 WHERE r.usuarioId = %s
+                """ + date_clause + """
                 GROUP BY g.nombre
                 ORDER BY total DESC
                 """,
-                [usuario_id],
+                params,
             )
 
         total_tiempo = query_value(
-            "SELECT COALESCE(SUM(duracionEscuchada), 0) FROM transacciones.Reproduccion WHERE usuarioId = %s",
-            [usuario_id],
+            "SELECT COALESCE(SUM(duracionEscuchada), 0) FROM transacciones.Reproduccion r WHERE r.usuarioId = %s" + date_clause,
+            params,
             default=0,
+        )
+        liked_songs = query_rows(
+            """
+            SELECT c.titulo, ar.nombre AS artista, lc.fechaLike
+            FROM usuarios.Like_Cancion lc
+            INNER JOIN catalogo.Cancion c ON c.cancionId = lc.cancionId
+            INNER JOIN catalogo.Album al ON al.albumId = c.albumId
+            INNER JOIN catalogo.Artista ar ON ar.artistaId = al.artistaId
+            WHERE lc.usuarioId = %s
+            ORDER BY lc.fechaLike DESC
+            """,
+            [usuario_id],
+        )
+        recomendaciones = query_rows(
+            """
+            SELECT TOP 10 c.titulo, ar.nombre AS artista, r.motivo, r.fechaGeneracion
+            FROM usuarios.Recomendacion r
+            INNER JOIN catalogo.Cancion c ON c.cancionId = r.cancionId
+            INNER JOIN catalogo.Album al ON al.albumId = c.albumId
+            INNER JOIN catalogo.Artista ar ON ar.artistaId = al.artistaId
+            WHERE r.usuarioId = %s
+            ORDER BY r.fechaGeneracion DESC
+            """,
+            [usuario_id],
         )
     except DatabaseError:
         pass
@@ -754,10 +989,13 @@ def user_report_context(usuario_id):
     return {
         "historial_usuario": historial,
         "historial_vista_usuario": historial_vista,
+        "historial_filtrado_usuario": historial_filtrado,
         "top_canciones_usuario": top_canciones,
         "top_artistas_usuario": top_artistas,
         "top_generos_usuario": top_generos,
         "tiempo_total_usuario": total_tiempo or 0,
+        "likes_usuario": liked_songs,
+        "recomendaciones_usuario": recomendaciones,
     }
 
 
@@ -796,6 +1034,9 @@ def creator_metrics(artista_id):
             "paises": [],
             "regalias": [],
             "regalias_totales": 0,
+            "oyentes_mensuales": 0,
+            "popularidad_evolucion": [],
+            "regalias_por_cancion_periodo": [],
         }
 
     try:
@@ -844,6 +1085,49 @@ def creator_metrics(artista_id):
             [artista_id],
         )
     )
+    oyentes_mensuales = query_value(
+        """
+        SELECT COUNT(DISTINCT r.usuarioId)
+        FROM transacciones.Reproduccion r
+        INNER JOIN catalogo.Cancion c ON c.cancionId = r.cancionId
+        INNER JOIN catalogo.Album al ON al.albumId = c.albumId
+        WHERE al.artistaId = %s
+          AND YEAR(r.fechaHora) = YEAR(GETDATE())
+          AND MONTH(r.fechaHora) = MONTH(GETDATE())
+        """,
+        [artista_id],
+        default=0,
+    )
+    popularidad_evolucion = query_rows(
+        """
+        SELECT TOP 6
+            YEAR(r.fechaHora) AS anio,
+            MONTH(r.fechaHora) AS mes,
+            COUNT(r.reproduccionId) AS totalReproducciones
+        FROM transacciones.Reproduccion r
+        INNER JOIN catalogo.Cancion c ON c.cancionId = r.cancionId
+        INNER JOIN catalogo.Album al ON al.albumId = c.albumId
+        WHERE al.artistaId = %s
+        GROUP BY YEAR(r.fechaHora), MONTH(r.fechaHora)
+        ORDER BY anio DESC, mes DESC
+        """,
+        [artista_id],
+    )
+    regalias_por_cancion_periodo = query_rows(
+        """
+        SELECT
+            c.titulo,
+            rg.periodoInicio,
+            rg.periodoFin,
+            rg.totalReproducciones,
+            rg.montoTotal
+        FROM transacciones.Regalia rg
+        INNER JOIN catalogo.Cancion c ON c.cancionId = rg.cancionId
+        WHERE rg.artistaId = %s
+        ORDER BY rg.periodoFin DESC, c.titulo
+        """,
+        [artista_id],
+    )
 
     reproducciones_totales = sum((row.get("total") or row.get("totalReproducciones") or 0) for row in reproducciones_por_cancion)
     regalias_totales = sum((row.get("totalRegalias") or row.get("montoTotal") or 0) for row in regalias)
@@ -854,6 +1138,9 @@ def creator_metrics(artista_id):
         "paises": paises,
         "regalias": regalias,
         "regalias_totales": regalias_totales,
+        "oyentes_mensuales": oyentes_mensuales or 0,
+        "popularidad_evolucion": popularidad_evolucion,
+        "regalias_por_cancion_periodo": regalias_por_cancion_periodo,
     }
 
 
@@ -877,6 +1164,16 @@ def creador_albumes(request):
                 album.estado = "Activo"
             album.save()
             messages.success(request, "Álbum creado correctamente.")
+            notify_followers_new_release(album.artista.artistaid, album.nombre, "album")
+            notify_user(
+                request,
+                user.usuarioid,
+                "Métricas actualizadas",
+                f"Se actualizaron las métricas disponibles tras el lanzamiento del álbum {album.nombre}.",
+                "info",
+                "album",
+                album.albumid,
+            )
             return redirect("creador_albumes")
         except DatabaseError as exc:
             messages.error(request, f"No se pudo crear el álbum: {exc}")
@@ -930,6 +1227,16 @@ def creador_canciones(request):
                 cancion.estado = "Activa"
             cancion.save()
             messages.success(request, "Canción creada correctamente y publicada en el catálogo.")
+            notify_followers_new_release(cancion.album.artista.artistaid, cancion.titulo, "cancion")
+            notify_user(
+                request,
+                user.usuarioid,
+                "Métricas actualizadas",
+                f"Tu nueva canción {cancion.titulo} ya está disponible y las métricas se actualizarán en tus reportes.",
+                "info",
+                "cancion",
+                cancion.cancionid,
+            )
             return redirect("creador_canciones")
         except DatabaseError as exc:
             messages.error(request, f"No se pudo crear la canción: {exc}")
@@ -1102,11 +1409,18 @@ def gestionar_artistas(request):
 @role_required("Usuario", "Creador", "Administrador")
 def reportes_view(request):
     user = current_user(request)
+    sync_subscription_status(request, user)
     role = user.tipousuario if user else None
     context = {"role": role}
 
     if role == "Usuario":
-        context.update(user_report_context(user.usuarioid))
+        filtro_form = ReportePeriodoForm(request.GET or None)
+        fecha_inicio = fecha_fin = None
+        if filtro_form.is_valid():
+            fecha_inicio = filtro_form.cleaned_data.get("fechainicio")
+            fecha_fin = filtro_form.cleaned_data.get("fechafin")
+        context.update(user_report_context(user.usuarioid, fecha_inicio, fecha_fin))
+        context["filtro_form"] = filtro_form
 
     if role == "Creador":
         artista = get_creator_artist(user)
@@ -1188,6 +1502,37 @@ def calcular_regalias(request):
     return redirect("reportes")
 
 
+def registro_view(request):
+    form = RegistroForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        try:
+            usuario = Usuario.objects.create(
+                nombre=form.cleaned_data["nombre"],
+                email=form.cleaned_data["email"],
+                contrasena=form.cleaned_data["contrasena"],
+                tipousuario=form.cleaned_data["tipousuario"],
+                pais=form.cleaned_data["pais"],
+                fecharegistro=timezone.now(),
+                estado="Activo",
+            )
+            create_notification(
+                usuario.usuarioid,
+                "Registro exitoso",
+                "Tu cuenta en StreamFlow fue creada correctamente.",
+                "success",
+                "usuario",
+                usuario.usuarioid,
+            )
+            messages.success(request, "Registro exitoso. Ya puedes iniciar sesión.")
+            return redirect("login")
+        except IntegrityError:
+            form.add_error("email", "Ya existe un usuario con ese correo.")
+        except DatabaseError as exc:
+            form.add_error(None, f"No fue posible registrar el usuario: {exc}")
+
+    return render(request, "core/registro.html", {"form": form})
+
+
 @session_login_required
 @role_required("Usuario")
 def eliminar_playlist(request, playlist_id):
@@ -1244,3 +1589,62 @@ def eliminar_cancion(request, cancion_id):
     except DatabaseError as exc:
         messages.error(request, f"No se pudo eliminar la canción: {exc}")
     return redirect("creador_canciones")
+
+
+@session_login_required
+def notificaciones_view(request):
+    user = current_user(request)
+    notifications = list_notifications(user.usuarioid, limit=50)
+    mark_notifications_as_read(user.usuarioid)
+    return render(request, "core/notificaciones.html", {"notifications": notifications})
+
+
+@session_login_required
+@role_required("Administrador")
+def calcular_regalias(request):
+    if request.method != "POST":
+        return redirect("reportes")
+
+    form = CalculoRegaliasForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, "Revisa los datos del cálculo de regalías.")
+        return redirect("reportes")
+
+    procedure_name = form.cleaned_data["procedimiento"]
+    params = [
+        form.cleaned_data["periodoinicio"],
+        form.cleaned_data["periodofin"],
+        form.cleaned_data["montoporreproduccion"],
+    ]
+
+    try:
+        if db_object_exists(procedure_name, ["P"]):
+            execute_procedure(procedure_name, params)
+            rows = query_rows(
+                """
+                SELECT DISTINCT artistaId
+                FROM transacciones.Regalia
+                WHERE periodoInicio = %s AND periodoFin = %s
+                """,
+                [form.cleaned_data["periodoinicio"], form.cleaned_data["periodofin"]],
+            )
+            for row in rows:
+                artist_owner = Artista.objects.filter(artistaid=row["artistaId"]).first()
+                if artist_owner:
+                    creator_user = Usuario.objects.filter(nombre=artist_owner.nombre, tipousuario="Creador").first()
+                    if creator_user:
+                        create_notification(
+                            creator_user.usuarioid,
+                            "Regalías generadas",
+                            f"Ya están disponibles tus regalías del período {form.cleaned_data['periodoinicio']} al {form.cleaned_data['periodofin']}.",
+                            "success",
+                            "regalia",
+                            row["artistaId"],
+                        )
+            messages.success(request, f"Regalías calculadas con {procedure_name.split('.')[-1]}.")
+        else:
+            messages.error(request, "El procedimiento seleccionado no existe en la base de datos.")
+    except DatabaseError as exc:
+        messages.error(request, f"No se pudo ejecutar el cálculo de regalías: {exc}")
+
+    return redirect("reportes")

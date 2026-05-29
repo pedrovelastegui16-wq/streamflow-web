@@ -7,7 +7,7 @@
         <p class="mb-0 text-muted">Explora tu música, playlists y recomendaciones.</p>
     </div>
     <div class="badge bg-success-subtle text-success-emphasis px-3 py-2 rounded-pill">
-        {% if subscription_active %}Premium activo{% else %}Modo Free{% endif %}
+        {% if subscription_active %}Usuario Premium{% else %}Usuario Free{% endif %}
     </div>
 </section>
 
@@ -34,11 +34,14 @@
                                     <strong>{{ cancion.titulo }}</strong>
                                     <div class="small text-muted">{{ cancion.album.artista.nombre }} · {{ cancion.album.nombre }}</div>
                                 </div>
-                                <form method="post" action="{% url 'reproducir_cancion' cancion.cancionid %}">
-                                    {% csrf_token %}
-                                    <input type="hidden" name="next" value="{% url 'dashboard_usuario' %}">
-                                    <button class="btn btn-sm btn-streamflow-outline">Reproducir</button>
-                                </form>
+                                <div class="d-flex gap-2">
+                                    <form method="post" action="{% url 'reproducir_cancion' cancion.cancionid %}">
+                                        {% csrf_token %}
+                                        <input type="hidden" name="next" value="{% url 'dashboard_usuario' %}">
+                                        <button class="btn btn-sm btn-streamflow-outline">Reproducir</button>
+                                    </form>
+                                    <a class="btn btn-sm btn-outline-success" href="{% url 'descargar_cancion' cancion.cancionid %}">Descargar</a>
+                                </div>
                             </div>
                         </div>
                     {% empty %}

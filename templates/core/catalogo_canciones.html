@@ -8,7 +8,7 @@
     </div>
     <div class="small text-muted">
         Descarga:
-        {% if subscription_active %}<span class="text-success">habilitada</span>{% else %}<span class="text-danger">bloqueada para usuarios Free</span>{% endif %}
+        {% if subscription_active %}<span class="text-success">habilitada para Premium</span>{% else %}<span class="text-danger">bloqueada para usuarios Free</span>{% endif %}
     </div>
 </div>
 
@@ -30,6 +30,7 @@
                             {% csrf_token %}
                             <button class="btn btn-streamflow-outline btn-sm">Reproducir</button>
                         </form>
+                        <a class="btn btn-outline-success btn-sm" href="{% url 'descargar_cancion' cancion.cancionid %}">Descargar</a>
                         <form method="post" action="{% url 'dar_like_cancion' cancion.cancionid %}">
                             {% csrf_token %}
                             <button class="btn btn-outline-danger btn-sm">Like</button>

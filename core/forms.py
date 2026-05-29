@@ -159,7 +159,6 @@ class SuscripcionForm(forms.Form):
 
 
 class PagoSimuladoForm(forms.Form):
-    monto = forms.DecimalField(label="Monto", max_digits=10, decimal_places=2, min_value=0.01)
     metodopago = forms.ChoiceField(
         label="Método de pago",
         choices=(("Tarjeta", "Tarjeta"), ("PayPal", "PayPal"), ("Transferencia", "Transferencia")),
@@ -201,6 +200,23 @@ class CalculoRegaliasForm(forms.Form):
         decimal_places=4,
         min_value=0.0001,
         initial=0.0100,
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        style_fields(self)
+
+
+class ReportePeriodoForm(forms.Form):
+    fechainicio = forms.DateField(
+        label="Desde",
+        required=False,
+        widget=forms.DateInput(attrs={"type": "date"}),
+    )
+    fechafin = forms.DateField(
+        label="Hasta",
+        required=False,
+        widget=forms.DateInput(attrs={"type": "date"}),
     )
 
     def __init__(self, *args, **kwargs):

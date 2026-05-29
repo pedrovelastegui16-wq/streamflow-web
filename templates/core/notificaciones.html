@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Notificaciones | StreamFlow{% endblock %}
+{% block content %}
+<div class="card streamflow-card">
+    <div class="card-body">
+        <h1 class="h4 mb-3">Notificaciones</h1>
+        {% if notifications %}
+            {% for item in notifications %}
+                <div class="py-3 border-bottom">
+                    <strong>{{ item.titulo }}</strong>
+                    <div class="small text-muted">{{ item.mensaje }}</div>
+                    <div class="small text-muted">{{ item.fechaCreacion|default:item.fechaCreacion }}</div>
+                </div>
+            {% endfor %}
+        {% else %}
+            <p class="text-muted mb-0">No hay notificaciones persistentes disponibles. Si quieres este módulo completo, ejecuta el script SQL adicional de notificaciones.</p>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

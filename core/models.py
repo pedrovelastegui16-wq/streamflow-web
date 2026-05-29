@@ -146,6 +146,28 @@ class Recomendacion(models.Model):
         ordering = ["-fechageneracion"]
 
 
+class Notificacion(models.Model):
+    notificacionid = models.AutoField(db_column="notificacionId", primary_key=True)
+    usuario = models.ForeignKey(
+        Usuario,
+        db_column="usuarioId",
+        on_delete=models.DO_NOTHING,
+        related_name="notificaciones",
+    )
+    titulo = models.CharField(max_length=150)
+    mensaje = models.CharField(max_length=500)
+    tipo = models.CharField(max_length=30)
+    leida = models.BooleanField()
+    fechacreacion = models.DateTimeField(db_column="fechaCreacion")
+    referenciatipo = models.CharField(db_column="referenciaTipo", max_length=50, blank=True, null=True)
+    referenciaid = models.IntegerField(db_column="referenciaId", blank=True, null=True)
+
+    class Meta:
+        managed = False
+        db_table = "[usuarios].[Notificacion]"
+        ordering = ["-fechacreacion"]
+
+
 class Disquera(models.Model):
     disqueraid = models.AutoField(db_column="disqueraId", primary_key=True)
     nombre = models.CharField(max_length=100)

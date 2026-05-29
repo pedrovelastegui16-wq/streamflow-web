@@ -36,6 +36,21 @@ def db_object_exists(full_name, object_types=None):
         return False
 
 
+def table_exists(full_name):
+    schema, object_name = parse_db_object_name(full_name)
+    sql = """
+        SELECT 1
+        FROM INFORMATION_SCHEMA.TABLES
+        WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s
+    """
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(sql, [schema, object_name])
+            return cursor.fetchone() is not None
+    except (DatabaseError, OperationalError, ProgrammingError):
+        return False
+
+
 def execute_procedure(full_name, params=None, fetch=False):
     params = params or []
     placeholders = ", ".join(["%s"] * len(params))
@@ -79,6 +94,34 @@ def has_active_subscription(usuario_id):
     return bool(query_value(sql, [usuario_id], default=0))
 
 
+def get_active_subscription(usuario_id):
+    rows = query_rows(
+        """
+        SELECT TOP 1 *
+        FROM usuarios.Suscripcion
+        WHERE usuarioId = %s
+          AND estado = 'Activa'
+          AND fechaFin >= CAST(GETDATE() AS DATE)
+        ORDER BY fechaFin DESC, fechaCreacion DESC
+        """,
+        [usuario_id],
+    )
+    return rows[0] if rows else None
+
+
+def get_latest_subscription(usuario_id):
+    rows = query_rows(
+        """
+        SELECT TOP 1 *
+        FROM usuarios.Suscripcion
+        WHERE usuarioId = %s
+        ORDER BY fechaCreacion DESC
+        """,
+        [usuario_id],
+    )
+    return rows[0] if rows else None
+
+
 def calculate_end_date(tipo_plan, start_date=None):
     start_date = start_date or date.today()
     if tipo_plan == "Trimestral":
@@ -95,3 +138,47 @@ def plan_price(tipo_plan):
         "Anual": Decimal("49.99"),
     }
     return prices.get(tipo_plan, Decimal("5.99"))
+
+
+def create_notification(usuario_id, titulo, mensaje, tipo="info", referencia_tipo=None, referencia_id=None):
+    if not table_exists("usuarios.Notificacion"):
+        return False
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            INSERT INTO usuarios.Notificacion
+                (usuarioId, titulo, mensaje, tipo, leida, fechaCreacion, referenciaTipo, referenciaId)
+            VALUES
+                (%s, %s, %s, %s, 0, GETDATE(), %s, %s)
+            """,
+            [usuario_id, titulo, mensaje, tipo, referencia_tipo, referencia_id],
+        )
+    return True
+
+
+def list_notifications(usuario_id, limit=20):
+    if not table_exists("usuarios.Notificacion"):
+        return []
+    return query_rows(
+        f"""
+        SELECT TOP {int(limit)} *
+        FROM usuarios.Notificacion
+        WHERE usuarioId = %s
+        ORDER BY fechaCreacion DESC
+        """,
+        [usuario_id],
+    )
+
+
+def mark_notifications_as_read(usuario_id):
+    if not table_exists("usuarios.Notificacion"):
+        return
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            UPDATE usuarios.Notificacion
+            SET leida = 1
+            WHERE usuarioId = %s AND leida = 0
+            """,
+            [usuario_id],
+        )
