@@ -19,6 +19,7 @@ urlpatterns = [
     path("playlists/<int:playlist_id>/", views.playlist_detalle, name="playlist_detalle"),
     path("playlists/<int:playlist_id>/canciones/<int:cancion_id>/agregar/", views.agregar_cancion_playlist, name="agregar_cancion_playlist"),
     path("playlists/<int:playlist_id>/canciones/<int:cancion_id>/eliminar/", views.eliminar_cancion_playlist, name="eliminar_cancion_playlist"),
+    path("playlists/<int:playlist_id>/canciones/<int:cancion_id>/mover/", views.mover_cancion_playlist, name="mover_cancion_playlist"),
     path("playlists/<int:playlist_id>/eliminar/", views.eliminar_playlist, name="eliminar_playlist"),
     path("suscripcion/", views.mi_suscripcion, name="mi_suscripcion"),
     path("suscripcion/pago/", views.simular_pago, name="simular_pago"),
@@ -33,5 +34,6 @@ urlpatterns = [
     path("admin-panel/usuarios/<int:usuario_id>/editar/", views.editar_usuario, name="editar_usuario"),
     path("admin-panel/usuarios/<int:usuario_id>/eliminar/", views.eliminar_usuario, name="eliminar_usuario"),
     path("admin-panel/artistas/", views.gestionar_artistas, name="gestionar_artistas"),
+    path("admin-panel/regalias/calcular/", views.calcular_regalias, name="calcular_regalias"),
     path("reportes/", views.reportes_view, name="reportes"),
 ]

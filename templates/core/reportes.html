@@ -49,6 +49,24 @@
                 </div>
             </div>
         </div>
+        <div class="col-12">
+            <div class="card streamflow-card">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-center mb-3">
+                        <h2 class="h5 mb-0">Historial reciente</h2>
+                        <span class="small text-muted">Vista `vw_HistorialReproducciones`</span>
+                    </div>
+                    {% for item in historial_vista_usuario %}
+                        <div class="py-2 border-bottom">
+                            <strong>{{ item.cancion }}</strong>
+                            <div class="small text-muted">{{ item.fechaHora|date:"d/m/Y H:i" }} · {{ item.paisReproduccion|default:"Desconocido" }} · {{ item.dispositivo|default:"Web" }}</div>
+                        </div>
+                    {% empty %}
+                        <p class="text-muted mb-0">No hay historial disponible.</p>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
     </div>
 {% elif role == "Creador" %}
     <div class="row g-4">
@@ -147,6 +165,51 @@
                         <div class="py-2 border-bottom">{{ item.titulo }} <span class="text-muted">· {{ item.totalReproducciones }}</span></div>
                     {% empty %}
                         <p class="text-muted mb-0">No hay datos.</p>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-6">
+            <div class="card streamflow-card">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-center mb-3">
+                        <h2 class="h5 mb-0">Artistas más escuchados</h2>
+                        <span class="small text-muted">Vista `vw_ArtistasMasEscuchados`</span>
+                    </div>
+                    {% for item in artistas_mas_escuchados %}
+                        <div class="py-2 border-bottom">{{ item.artista }} <span class="text-muted">· {{ item.totalReproducciones }}</span></div>
+                    {% empty %}
+                        <p class="text-muted mb-0">No hay datos.</p>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-6">
+            <div class="card streamflow-card">
+                <div class="card-body">
+                    <h2 class="h5">Calcular regalías</h2>
+                    <form method="post" action="{% url 'calcular_regalias' %}">
+                        {% csrf_token %}
+                        {{ regalia_form.as_p }}
+                        <button class="btn btn-streamflow" type="submit">Ejecutar cálculo</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+        <div class="col-12">
+            <div class="card streamflow-card">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-center mb-3">
+                        <h2 class="h5 mb-0">Historial global reciente</h2>
+                        <span class="small text-muted">Vista `vw_HistorialReproducciones`</span>
+                    </div>
+                    {% for item in historial_global %}
+                        <div class="py-2 border-bottom">
+                            <strong>{{ item.usuario }}</strong>
+                            <div class="small text-muted">{{ item.cancion }} · {{ item.fechaHora|date:"d/m/Y H:i" }} · {{ item.paisReproduccion|default:"Desconocido" }}</div>
+                        </div>
+                    {% empty %}
+                        <p class="text-muted mb-0">No hay historial global disponible.</p>
                     {% endfor %}
                 </div>
             </div>

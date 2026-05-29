@@ -172,3 +172,37 @@ class PagoSimuladoForm(forms.Form):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         style_fields(self)
+
+
+class CambiarCancionPlaylistForm(forms.Form):
+    playlistnueva = forms.ModelChoiceField(label="Mover a playlist", queryset=Playlist.objects.none())
+    orden = forms.IntegerField(label="Nuevo orden", min_value=1, initial=1)
+
+    def __init__(self, *args, **kwargs):
+        playlist_queryset = kwargs.pop("playlist_queryset", Playlist.objects.none())
+        super().__init__(*args, **kwargs)
+        self.fields["playlistnueva"].queryset = playlist_queryset
+        style_fields(self)
+
+
+class CalculoRegaliasForm(forms.Form):
+    procedimiento = forms.ChoiceField(
+        label="Procedimiento",
+        choices=(
+            ("transacciones.sp_CalcularRegaliasMensuales", "sp_CalcularRegaliasMensuales"),
+            ("transacciones.sp_CalcularRegaliasConCursor", "sp_CalcularRegaliasConCursor"),
+        ),
+    )
+    periodoinicio = forms.DateField(label="Periodo inicio", widget=forms.DateInput(attrs={"type": "date"}))
+    periodofin = forms.DateField(label="Periodo fin", widget=forms.DateInput(attrs={"type": "date"}))
+    montoporreproduccion = forms.DecimalField(
+        label="Monto por reproducción",
+        max_digits=10,
+        decimal_places=4,
+        min_value=0.0001,
+        initial=0.0100,
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        style_fields(self)

@@ -12,6 +12,8 @@ from .decorators import role_required, session_login_required
 from .forms import (
     AdminUserForm,
     AlbumForm,
+    CalculoRegaliasForm,
+    CambiarCancionPlaylistForm,
     ArtistaForm,
     CancionForm,
     LoginForm,
@@ -95,6 +97,29 @@ def visible_song_queryset():
         album__estado="Activo",
         album__artista__estado="Activo",
     ).order_by("-cancionid")
+
+
+def playlist_summary_rows(usuario_id):
+    try:
+        if db_object_exists("reportes.sp_PlaylistsPorUsuario", ["P"]):
+            return execute_procedure("reportes.sp_PlaylistsPorUsuario", [usuario_id], fetch=True)
+        return query_rows(
+            """
+            SELECT
+                p.playlistId,
+                p.nombre AS playlist,
+                p.privacidad,
+                COUNT(pc.cancionId) AS totalCanciones
+            FROM usuarios.Playlist p
+            LEFT JOIN usuarios.Playlist_Cancion pc ON p.playlistId = pc.playlistId
+            WHERE p.usuarioId = %s AND p.estado = 'Activa'
+            GROUP BY p.playlistId, p.nombre, p.privacidad
+            ORDER BY p.playlistId DESC
+            """,
+            [usuario_id],
+        )
+    except DatabaseError:
+        return []
 
 
 def safe_count(queryset):
@@ -348,7 +373,12 @@ def playlists_view(request):
             messages.error(request, f"No fue posible crear la playlist: {exc}")
 
     playlists = Playlist.objects.filter(usuario_id=user.usuarioid, estado="Activa")
-    return render(request, "core/playlists.html", {"form": form, "playlists": playlists})
+    playlist_summary = playlist_summary_rows(user.usuarioid)
+    return render(
+        request,
+        "core/playlists.html",
+        {"form": form, "playlists": playlists, "playlist_summary": playlist_summary},
+    )
 
 
 @session_login_required
@@ -356,30 +386,63 @@ def playlists_view(request):
 def playlist_detalle(request, playlist_id):
     user = current_user(request)
     playlist = get_object_or_404(Playlist, pk=playlist_id, usuario_id=user.usuarioid)
-    canciones = query_rows(
-        """
-        SELECT
-            pc.playlistId,
-            pc.cancionId,
-            pc.orden,
-            c.titulo,
-            c.estado,
-            al.nombre AS album,
-            ar.nombre AS artista
-        FROM usuarios.Playlist_Cancion pc
-        INNER JOIN catalogo.Cancion c ON c.cancionId = pc.cancionId
-        INNER JOIN catalogo.Album al ON al.albumId = c.albumId
-        INNER JOIN catalogo.Artista ar ON ar.artistaId = al.artistaId
-        WHERE pc.playlistId = %s
-        ORDER BY COALESCE(pc.orden, 9999), c.titulo
-        """,
-        [playlist.playlistid],
-    )
+    if db_object_exists("usuarios.vw_CancionesPorPlaylist", ["V"]):
+        canciones = query_rows(
+            """
+            SELECT [Playlist id] AS playlistId, [Cancion Id] AS cancionId,
+                   [Nombre Cancion] AS titulo, [Nombre Playlist] AS playlist, orden
+            FROM usuarios.vw_CancionesPorPlaylist
+            WHERE [Playlist id] = %s
+            ORDER BY COALESCE(orden, 9999), [Nombre Cancion]
+            """,
+            [playlist.playlistid],
+        )
+        cancion_ids = [row["cancionId"] for row in canciones]
+        detalle_map = {}
+        if cancion_ids:
+            placeholders = ", ".join(["%s"] * len(cancion_ids))
+            detail_rows = query_rows(
+                f"""
+                SELECT c.cancionId, al.nombre AS album, ar.nombre AS artista, c.estado
+                FROM catalogo.Cancion c
+                INNER JOIN catalogo.Album al ON al.albumId = c.albumId
+                INNER JOIN catalogo.Artista ar ON ar.artistaId = al.artistaId
+                WHERE c.cancionId IN ({placeholders})
+                """,
+                cancion_ids,
+            )
+            detalle_map = {row["cancionId"]: row for row in detail_rows}
+        for cancion in canciones:
+            detalle = detalle_map.get(cancion["cancionId"], {})
+            cancion["album"] = detalle.get("album", "Sin álbum")
+            cancion["artista"] = detalle.get("artista", "Sin artista")
+            cancion["estado"] = detalle.get("estado", "")
+    else:
+        canciones = query_rows(
+            """
+            SELECT
+                pc.playlistId,
+                pc.cancionId,
+                pc.orden,
+                c.titulo,
+                c.estado,
+                al.nombre AS album,
+                ar.nombre AS artista
+            FROM usuarios.Playlist_Cancion pc
+            INNER JOIN catalogo.Cancion c ON c.cancionId = pc.cancionId
+            INNER JOIN catalogo.Album al ON al.albumId = c.albumId
+            INNER JOIN catalogo.Artista ar ON ar.artistaId = al.artistaId
+            WHERE pc.playlistId = %s
+            ORDER BY COALESCE(pc.orden, 9999), c.titulo
+            """,
+            [playlist.playlistid],
+        )
     catalogo = visible_song_queryset()
+    move_targets = Playlist.objects.filter(usuario_id=user.usuarioid, estado="Activa").exclude(pk=playlist.playlistid)
     return render(
         request,
         "core/playlist_detalle.html",
-        {"playlist": playlist, "canciones": canciones, "catalogo": catalogo},
+        {"playlist": playlist, "canciones": canciones, "catalogo": catalogo, "move_targets": move_targets},
     )
 
 
@@ -452,6 +515,45 @@ def eliminar_cancion_playlist(request, playlist_id, cancion_id):
         messages.error(request, f"No se pudo eliminar la canción de la playlist: {exc}")
 
     return redirect("playlist_detalle", playlist_id=playlist.playlistid)
+
+
+@session_login_required
+@role_required("Usuario")
+def mover_cancion_playlist(request, playlist_id, cancion_id):
+    if request.method != "POST":
+        return redirect("playlist_detalle", playlist_id=playlist_id)
+
+    user = current_user(request)
+    playlist = get_object_or_404(Playlist, pk=playlist_id, usuario_id=user.usuarioid)
+    target_queryset = Playlist.objects.filter(usuario_id=user.usuarioid, estado="Activa").exclude(pk=playlist.playlistid)
+    form = CambiarCancionPlaylistForm(request.POST, playlist_queryset=target_queryset)
+    if not form.is_valid():
+        messages.error(request, "Selecciona una playlist destino y un orden válido.")
+        return redirect("playlist_detalle", playlist_id=playlist.playlistid)
+
+    playlist_nueva = form.cleaned_data["playlistnueva"]
+    orden = form.cleaned_data["orden"]
+    try:
+        if db_object_exists("usuarios.sp_CambiarCancionPlaylist", ["P"]):
+            execute_procedure(
+                "usuarios.sp_CambiarCancionPlaylist",
+                [playlist.playlistid, cancion_id, playlist_nueva.playlistid, orden],
+            )
+        else:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    UPDATE usuarios.Playlist_Cancion
+                    SET playlistId = %s, orden = %s
+                    WHERE playlistId = %s AND cancionId = %s
+                    """,
+                    [playlist_nueva.playlistid, orden, playlist.playlistid, cancion_id],
+                )
+        messages.success(request, f"Canción movida a {playlist_nueva.nombre}.")
+        return redirect("playlist_detalle", playlist_id=playlist_nueva.playlistid)
+    except DatabaseError as exc:
+        messages.error(request, f"No se pudo mover la canción: {exc}")
+        return redirect("playlist_detalle", playlist_id=playlist.playlistid)
 
 
 @session_login_required
@@ -571,6 +673,21 @@ def user_report_context(usuario_id):
     except DatabaseError:
         historial = []
 
+    historial_vista = []
+    try:
+        if db_object_exists("reportes.vw_HistorialReproducciones", ["V"]):
+            historial_vista = query_rows(
+                """
+                SELECT TOP 10 *
+                FROM reportes.vw_HistorialReproducciones
+                WHERE usuarioId = %s
+                ORDER BY fechaHora DESC
+                """,
+                [usuario_id],
+            )
+    except DatabaseError:
+        historial_vista = []
+
     try:
         top_canciones = query_rows(
             """
@@ -636,6 +753,7 @@ def user_report_context(usuario_id):
 
     return {
         "historial_usuario": historial,
+        "historial_vista_usuario": historial_vista,
         "top_canciones_usuario": top_canciones,
         "top_artistas_usuario": top_artistas,
         "top_generos_usuario": top_generos,
@@ -996,6 +1114,7 @@ def reportes_view(request):
         context["artista"] = artista
 
     if role == "Administrador":
+        regalia_form = CalculoRegaliasForm()
         try:
             context["ingresos"] = (
                 query_rows("SELECT * FROM reportes.vw_IngresosSuscripciones")
@@ -1012,10 +1131,21 @@ def reportes_view(request):
                 if db_object_exists("reportes.vw_TopCanciones", ["V"])
                 else []
             )
+            context["artistas_mas_escuchados"] = (
+                query_rows("SELECT TOP 10 * FROM reportes.vw_ArtistasMasEscuchados ORDER BY totalReproducciones DESC")
+                if db_object_exists("reportes.vw_ArtistasMasEscuchados", ["V"])
+                else []
+            )
+            context["historial_global"] = (
+                query_rows("SELECT TOP 10 * FROM reportes.vw_HistorialReproducciones ORDER BY fechaHora DESC")
+                if db_object_exists("reportes.vw_HistorialReproducciones", ["V"])
+                else []
+            )
             context["suscripciones"] = Suscripcion.objects.select_related("usuario").all()[:20]
             context["pagos"] = Pago.objects.select_related("suscripcion__usuario").all()[:20]
             context["regalias"] = Regalia.objects.select_related("artista", "cancion").all()[:20]
             context["usuarios_activos_periodo"] = []
+            context["regalia_form"] = regalia_form
             if db_object_exists("reportes.sp_UsuariosActivosPorPeriodo", ["P"]):
                 context["usuarios_activos_periodo"] = execute_procedure(
                     "reportes.sp_UsuariosActivosPorPeriodo",
@@ -1026,6 +1156,36 @@ def reportes_view(request):
             pass
 
     return render(request, "core/reportes.html", context)
+
+
+@session_login_required
+@role_required("Administrador")
+def calcular_regalias(request):
+    if request.method != "POST":
+        return redirect("reportes")
+
+    form = CalculoRegaliasForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, "Revisa los datos del cálculo de regalías.")
+        return redirect("reportes")
+
+    procedure_name = form.cleaned_data["procedimiento"]
+    params = [
+        form.cleaned_data["periodoinicio"],
+        form.cleaned_data["periodofin"],
+        form.cleaned_data["montoporreproduccion"],
+    ]
+
+    try:
+        if db_object_exists(procedure_name, ["P"]):
+            execute_procedure(procedure_name, params)
+            messages.success(request, f"Regalías calculadas con {procedure_name.split('.')[-1]}.")
+        else:
+            messages.error(request, "El procedimiento seleccionado no existe en la base de datos.")
+    except DatabaseError as exc:
+        messages.error(request, f"No se pudo ejecutar el cálculo de regalías: {exc}")
+
+    return redirect("reportes")
 
 
 @session_login_required
