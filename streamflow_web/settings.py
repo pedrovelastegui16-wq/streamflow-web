@@ -51,7 +51,7 @@ DATABASES = {
         "USER": config("DB_USER", default="sa"),
         "PASSWORD": config("DB_PASSWORD", default=""),
         "HOST": config("DB_HOST", default="localhost"),
-        "PORT": config("DB_PORT", default="1433"),
+        "PORT": config("DB_PORT", default=''),
         "OPTIONS": {
             "driver": config("DB_DRIVER", default="ODBC Driver 17 for SQL Server"),
             "trust_server_certificate": True,

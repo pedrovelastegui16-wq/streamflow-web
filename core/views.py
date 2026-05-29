@@ -89,6 +89,14 @@ def dashboard_name_for_role(role):
     return "dashboard_usuario"
 
 
+def visible_song_queryset():
+    return Cancion.objects.select_related("album__artista").filter(
+        estado="Activa",
+        album__estado="Activo",
+        album__artista__estado="Activo",
+    ).order_by("-cancionid")
+
+
 def safe_count(queryset):
     try:
         return queryset.count()
@@ -179,7 +187,7 @@ def get_creator_artist(user):
 @role_required("Usuario")
 def dashboard_usuario(request):
     user = current_user(request)
-    canciones = Cancion.objects.select_related("album__artista").filter(estado="Activa")[:8]
+    canciones = visible_song_queryset()[:8]
     playlists = Playlist.objects.filter(usuario_id=user.usuarioid, estado="Activa")[:5]
     historial = Reproduccion.objects.select_related("cancion").filter(usuario_id=user.usuarioid)[:5]
     recomendaciones = Recomendacion.objects.select_related("cancion__album__artista").filter(usuario_id=user.usuarioid)[:5]
@@ -192,7 +200,7 @@ def dashboard_usuario(request):
         "recomendaciones": recomendaciones,
         "subscription_active": has_active_subscription(user.usuarioid),
         "stats": {
-            "catalogo": safe_count(Cancion.objects.filter(estado="Activa")),
+            "catalogo": safe_count(visible_song_queryset()),
             "playlists": safe_count(Playlist.objects.filter(usuario_id=user.usuarioid, estado="Activa")),
             "reproducciones": safe_count(Reproduccion.objects.filter(usuario_id=user.usuarioid)),
             "likes": query_value(
@@ -209,7 +217,7 @@ def dashboard_usuario(request):
 @role_required("Usuario")
 def catalogo_canciones(request):
     user = current_user(request)
-    canciones = Cancion.objects.select_related("album__artista").filter(estado="Activa")
+    canciones = visible_song_queryset()
     playlists = Playlist.objects.filter(usuario_id=user.usuarioid, estado="Activa")
     context = {
         "canciones": canciones,
@@ -367,7 +375,7 @@ def playlist_detalle(request, playlist_id):
         """,
         [playlist.playlistid],
     )
-    catalogo = Cancion.objects.select_related("album__artista").filter(estado="Activa")
+    catalogo = visible_song_queryset()
     return render(
         request,
         "core/playlist_detalle.html",
@@ -413,6 +421,35 @@ def agregar_cancion_playlist(request, playlist_id, cancion_id):
         messages.success(request, "Canción agregada a la playlist.")
     except DatabaseError as exc:
         messages.error(request, f"No se pudo agregar la canción: {exc}")
+
+    return redirect("playlist_detalle", playlist_id=playlist.playlistid)
+
+
+@session_login_required
+@role_required("Usuario")
+def eliminar_cancion_playlist(request, playlist_id, cancion_id):
+    if request.method != "POST":
+        return redirect("playlist_detalle", playlist_id=playlist_id)
+
+    user = current_user(request)
+    playlist = get_object_or_404(Playlist, pk=playlist_id, usuario_id=user.usuarioid)
+
+    try:
+        if db_object_exists("usuarios.sp_EliminarCancionPlaylist", ["P"]):
+            # Se usa el procedimiento real para mantener la lógica definida en SQL Server.
+            execute_procedure("usuarios.sp_EliminarCancionPlaylist", [playlist.playlistid, cancion_id])
+        else:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    DELETE FROM usuarios.Playlist_Cancion
+                    WHERE playlistId = %s AND cancionId = %s
+                    """,
+                    [playlist.playlistid, cancion_id],
+                )
+        messages.success(request, "Canción eliminada de la playlist.")
+    except DatabaseError as exc:
+        messages.error(request, f"No se pudo eliminar la canción de la playlist: {exc}")
 
     return redirect("playlist_detalle", playlist_id=playlist.playlistid)
 
@@ -717,6 +754,9 @@ def creador_albumes(request):
             if not album.artista:
                 messages.error(request, "Selecciona un artista válido para el álbum.")
                 return redirect("creador_albumes")
+            if not is_admin:
+                # Los álbumes creados por el creador se publican activos por defecto.
+                album.estado = "Activo"
             album.save()
             messages.success(request, "Álbum creado correctamente.")
             return redirect("creador_albumes")
@@ -766,8 +806,12 @@ def creador_canciones(request):
 
     if request.method == "POST" and form.is_valid():
         try:
-            form.save()
-            messages.success(request, "Canción creada correctamente.")
+            cancion = form.save(commit=False)
+            if not is_admin:
+                # Las canciones del creador quedan visibles para usuarios al crearse.
+                cancion.estado = "Activa"
+            cancion.save()
+            messages.success(request, "Canción creada correctamente y publicada en el catálogo.")
             return redirect("creador_canciones")
         except DatabaseError as exc:
             messages.error(request, f"No se pudo crear la canción: {exc}")
@@ -909,10 +953,14 @@ def eliminar_usuario(request, usuario_id):
         return redirect("admin_usuarios")
     usuario = get_object_or_404(Usuario, pk=usuario_id)
     try:
-        usuario.delete()
-        messages.success(request, "Usuario eliminado.")
+        if request.session.get("usuarioId") == usuario.usuarioid:
+            messages.warning(request, "No puedes inactivar tu propio usuario desde esta sesión.")
+            return redirect("admin_usuarios")
+        usuario.estado = "Inactivo"
+        usuario.save()
+        messages.success(request, "Usuario inactivado correctamente.")
     except DatabaseError as exc:
-        messages.error(request, f"No se pudo eliminar el usuario: {exc}")
+        messages.error(request, f"No se pudo inactivar el usuario: {exc}")
     return redirect("admin_usuarios")
 
 
@@ -933,7 +981,7 @@ def gestionar_artistas(request):
 
 
 @session_login_required
-@role_required("Administrador")
+@role_required("Usuario", "Creador", "Administrador")
 def reportes_view(request):
     user = current_user(request)
     role = user.tipousuario if user else None
@@ -978,3 +1026,61 @@ def reportes_view(request):
             pass
 
     return render(request, "core/reportes.html", context)
+
+
+@session_login_required
+@role_required("Usuario")
+def eliminar_playlist(request, playlist_id):
+    if request.method != "POST":
+        return redirect("playlists")
+
+    user = current_user(request)
+    playlist = get_object_or_404(Playlist, pk=playlist_id, usuario_id=user.usuarioid)
+    try:
+        playlist.estado = "Eliminada"
+        playlist.save()
+        messages.success(request, "Playlist eliminada correctamente.")
+    except DatabaseError as exc:
+        messages.error(request, f"No se pudo eliminar la playlist: {exc}")
+    return redirect("playlists")
+
+
+@session_login_required
+@role_required("Creador", "Administrador")
+def eliminar_album(request, album_id):
+    if request.method != "POST":
+        return redirect("creador_albumes")
+
+    user = current_user(request)
+    is_admin = user.tipousuario == "Administrador"
+    artista = None if is_admin else get_creator_artist(user)
+    album = get_object_or_404(Album, pk=album_id) if is_admin else get_object_or_404(Album, pk=album_id, artista=artista)
+
+    try:
+        album.estado = "Inactivo"
+        album.save()
+        Cancion.objects.filter(album=album).update(estado="Inactiva")
+        messages.success(request, "Álbum ocultado del catálogo y canciones asociadas inactivadas.")
+    except DatabaseError as exc:
+        messages.error(request, f"No se pudo eliminar el álbum: {exc}")
+    return redirect("creador_albumes")
+
+
+@session_login_required
+@role_required("Creador", "Administrador")
+def eliminar_cancion(request, cancion_id):
+    if request.method != "POST":
+        return redirect("creador_canciones")
+
+    user = current_user(request)
+    is_admin = user.tipousuario == "Administrador"
+    artista = None if is_admin else get_creator_artist(user)
+    cancion = get_object_or_404(Cancion, pk=cancion_id) if is_admin else get_object_or_404(Cancion, pk=cancion_id, album__artista=artista)
+
+    try:
+        cancion.estado = "Inactiva"
+        cancion.save()
+        messages.success(request, "Canción eliminada del catálogo de usuario.")
+    except DatabaseError as exc:
+        messages.error(request, f"No se pudo eliminar la canción: {exc}")
+    return redirect("creador_canciones")

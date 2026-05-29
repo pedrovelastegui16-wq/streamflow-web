@@ -40,7 +40,7 @@
                                         <a class="btn btn-sm btn-outline-secondary" href="{% url 'editar_usuario' usuario.usuarioid %}">Editar</a>
                                         <form class="d-inline" method="post" action="{% url 'eliminar_usuario' usuario.usuarioid %}">
                                             {% csrf_token %}
-                                            <button class="btn btn-sm btn-outline-danger" type="submit">Eliminar</button>
+                                            <button class="btn btn-sm btn-outline-danger" type="submit">Inactivar</button>
                                         </form>
                                     </td>
                                 </tr>

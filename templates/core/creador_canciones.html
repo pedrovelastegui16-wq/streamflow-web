@@ -39,6 +39,10 @@
                                     {% if cancion.estado == "Activa" %}Inactivar{% else %}Activar{% endif %}
                                 </button>
                             </form>
+                            <form method="post" action="{% url 'eliminar_cancion' cancion.cancionid %}">
+                                {% csrf_token %}
+                                <button class="btn btn-sm btn-outline-danger" type="submit">Eliminar</button>
+                            </form>
                         </div>
                     </div>
                 {% empty %}

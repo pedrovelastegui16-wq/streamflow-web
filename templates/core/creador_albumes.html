@@ -31,7 +31,13 @@
                                 {{ album.estado }} · {{ album.fechalanzamiento|default:"Sin fecha" }}
                             </div>
                         </div>
-                        <a class="btn btn-sm btn-outline-secondary" href="{% url 'editar_album' album.albumid %}">Editar</a>
+                        <div class="d-flex gap-2">
+                            <a class="btn btn-sm btn-outline-secondary" href="{% url 'editar_album' album.albumid %}">Editar</a>
+                            <form method="post" action="{% url 'eliminar_album' album.albumid %}">
+                                {% csrf_token %}
+                                <button class="btn btn-sm btn-outline-danger" type="submit">Eliminar</button>
+                            </form>
+                        </div>
                     </div>
                 {% empty %}
                     <p class="text-muted mb-0">No hay álbumes registrados.</p>

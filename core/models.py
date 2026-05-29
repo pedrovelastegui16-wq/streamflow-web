@@ -13,7 +13,7 @@ class Usuario(models.Model):
 
     class Meta:
         managed = False
-        db_table = "usuarios.Usuario"
+        db_table = "[usuarios].[Usuario]"
         ordering = ["nombre"]
 
     def __str__(self):
@@ -36,7 +36,7 @@ class Suscripcion(models.Model):
 
     class Meta:
         managed = False
-        db_table = "usuarios.Suscripcion"
+        db_table = "[usuarios].[Suscripcion]"
         ordering = ["-fechacreacion"]
 
 
@@ -55,7 +55,7 @@ class Playlist(models.Model):
 
     class Meta:
         managed = False
-        db_table = "usuarios.Playlist"
+        db_table = "[usuarios].[Playlist]"
         ordering = ["-fechacreacion"]
 
 
@@ -77,7 +77,7 @@ class PlaylistCancion(models.Model):
 
     class Meta:
         managed = False
-        db_table = "usuarios.Playlist_Cancion"
+        db_table = "[usuarios].[Playlist_Cancion]"
         unique_together = (("playlist", "cancion"),)
 
 
@@ -98,7 +98,7 @@ class LikeCancion(models.Model):
 
     class Meta:
         managed = False
-        db_table = "usuarios.Like_Cancion"
+        db_table = "[usuarios].[Like_Cancion]"
         unique_together = (("usuario", "cancion"),)
 
 
@@ -119,7 +119,7 @@ class UsuarioArtista(models.Model):
 
     class Meta:
         managed = False
-        db_table = "usuarios.Usuario_Artista"
+        db_table = "[usuarios].[Usuario_Artista]"
         unique_together = (("usuario", "artista"),)
 
 
@@ -142,7 +142,7 @@ class Recomendacion(models.Model):
 
     class Meta:
         managed = False
-        db_table = "usuarios.Recomendacion"
+        db_table = "[usuarios].[Recomendacion]"
         ordering = ["-fechageneracion"]
 
 
@@ -153,7 +153,7 @@ class Disquera(models.Model):
 
     class Meta:
         managed = False
-        db_table = "catalogo.Disquera"
+        db_table = "[catalogo].[Disquera]"
         ordering = ["nombre"]
 
     def __str__(self):
@@ -176,7 +176,7 @@ class Artista(models.Model):
 
     class Meta:
         managed = False
-        db_table = "catalogo.Artista"
+        db_table = "[catalogo].[Artista]"
         ordering = ["nombre"]
 
     def __str__(self):
@@ -197,7 +197,7 @@ class Album(models.Model):
 
     class Meta:
         managed = False
-        db_table = "catalogo.Album"
+        db_table = "[catalogo].[Album]"
         ordering = ["nombre"]
 
     def __str__(self):
@@ -219,7 +219,7 @@ class Cancion(models.Model):
 
     class Meta:
         managed = False
-        db_table = "catalogo.Cancion"
+        db_table = "[catalogo].[Cancion]"
         ordering = ["titulo"]
 
     def __str__(self):
@@ -232,7 +232,7 @@ class Genero(models.Model):
 
     class Meta:
         managed = False
-        db_table = "catalogo.Genero"
+        db_table = "[catalogo].[Genero]"
         ordering = ["nombre"]
 
     def __str__(self):
@@ -255,7 +255,7 @@ class CancionGenero(models.Model):
 
     class Meta:
         managed = False
-        db_table = "catalogo.Cancion_Genero"
+        db_table = "[catalogo].[Cancion_Genero]"
         unique_together = (("cancion", "genero"),)
 
 
@@ -274,7 +274,7 @@ class Pago(models.Model):
 
     class Meta:
         managed = False
-        db_table = "transacciones.Pago"
+        db_table = "[transacciones].[Pago]"
         ordering = ["-fechapago"]
 
 
@@ -299,7 +299,7 @@ class Reproduccion(models.Model):
 
     class Meta:
         managed = False
-        db_table = "transacciones.Reproduccion"
+        db_table = "[transacciones].[Reproduccion]"
         ordering = ["-fechahora"]
 
 
@@ -326,5 +326,5 @@ class Regalia(models.Model):
 
     class Meta:
         managed = False
-        db_table = "transacciones.Regalia"
+        db_table = "[transacciones].[Regalia]"
         ordering = ["-periodofin"]
