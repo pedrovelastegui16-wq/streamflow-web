@@ -1,6 +1,7 @@
 from .utils import get_active_subscription, list_notifications, table_exists
 
 
+# Expone datos basicos de sesion, plan y notificaciones en todas las plantillas.
 def streamflow_session(request):
     usuario_id = request.session.get("usuarioId")
     active_subscription = get_active_subscription(usuario_id) if usuario_id else None

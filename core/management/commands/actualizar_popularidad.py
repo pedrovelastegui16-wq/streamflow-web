@@ -8,6 +8,8 @@ class Command(BaseCommand):
     help = "Actualiza popularidad diaria y notifica a creadores sobre métricas actualizadas."
 
     def handle(self, *args, **options):
+        # Recorre artistas activos y genera una notificacion simple
+        # para indicar que sus metricas del dia ya fueron recalculadas.
         notified = 0
         for artista in Artista.objects.filter(estado="Activo"):
             creator = Usuario.objects.filter(nombre=artista.nombre, tipousuario="Creador", estado="Activo").first()

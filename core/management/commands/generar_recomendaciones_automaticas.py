@@ -8,6 +8,8 @@ class Command(BaseCommand):
     help = "Genera recomendaciones automáticas diarias según el historial del usuario."
 
     def handle(self, *args, **options):
+        # Toma los generos mas escuchados por cada usuario y propone
+        # canciones activas que todavia no formen parte de su historial.
         usuarios = Usuario.objects.filter(tipousuario="Usuario", estado="Activo")
         total = 0
         for usuario in usuarios:

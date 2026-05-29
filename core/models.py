@@ -1,6 +1,8 @@
 from django.db import models
 
 
+# Estos modelos mapean tablas reales de SQL Server.
+# Por eso se usa managed = False en cada entidad del dominio.
 class Usuario(models.Model):
     usuarioid = models.AutoField(db_column="usuarioId", primary_key=True)
     nombre = models.CharField(max_length=100)
@@ -168,6 +170,7 @@ class Notificacion(models.Model):
         ordering = ["-fechacreacion"]
 
 
+# A partir de aqui se agrupan las entidades del catalogo musical.
 class Disquera(models.Model):
     disqueraid = models.AutoField(db_column="disqueraId", primary_key=True)
     nombre = models.CharField(max_length=100)

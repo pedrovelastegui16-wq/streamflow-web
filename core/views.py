@@ -53,6 +53,7 @@ from .utils import (
 )
 
 
+# Recupera el usuario actual a partir del id guardado en sesion.
 def current_user(request):
     user_id = request.session.get("usuarioId")
     if not user_id:
@@ -63,6 +64,7 @@ def current_user(request):
         return None
 
 
+# Centraliza la creacion de notificaciones persistentes y mensajes flash.
 def notify_user(request, usuario_id, titulo, mensaje, tipo="info", referencia_tipo=None, referencia_id=None):
     try:
         created = create_notification(usuario_id, titulo, mensaje, tipo, referencia_tipo, referencia_id)
@@ -80,6 +82,7 @@ def notify_user(request, usuario_id, titulo, mensaje, tipo="info", referencia_ti
         return False
 
 
+# Ajusta el estado de la suscripcion si ya vencio al momento de consultar la web.
 def sync_subscription_status(request, user):
     if not user:
         return None
@@ -103,6 +106,7 @@ def sync_subscription_status(request, user):
     return subscription
 
 
+# La autenticacion se hace contra la tabla real de usuarios en SQL Server.
 def authenticate_streamflow(email, password):
     try:
         user = Usuario.objects.get(email=email.strip().lower(), estado="Activo")
@@ -124,6 +128,7 @@ def authenticate_streamflow(email, password):
     return None
 
 
+# Guarda en sesion solo los datos minimos que la aplicacion necesita reutilizar.
 def store_user_session(request, user):
     request.session["usuarioId"] = user.usuarioid
     request.session["nombre"] = user.nombre
@@ -131,6 +136,7 @@ def store_user_session(request, user):
     request.session["tipoUsuario"] = user.tipousuario
 
 
+# Devuelve el dashboard destino segun el rol almacenado en sesion.
 def dashboard_name_for_role(role):
     if role == "Administrador":
         return "dashboard_admin"
@@ -139,6 +145,7 @@ def dashboard_name_for_role(role):
     return "dashboard_usuario"
 
 
+# Solo se muestran canciones activas cuyo album y artista tambien esten activos.
 def visible_song_queryset():
     return Cancion.objects.select_related("album__artista").filter(
         estado="Activa",
@@ -147,6 +154,7 @@ def visible_song_queryset():
     ).order_by("-cancionid")
 
 
+# Resume playlists del usuario para el dashboard y la pantalla de playlists.
 def playlist_summary_rows(usuario_id):
     try:
         if db_object_exists("reportes.sp_PlaylistsPorUsuario", ["P"]):
@@ -177,6 +185,7 @@ def safe_count(queryset):
         return 0
 
 
+# Inicio y autenticacion.
 def home(request):
     if request.session.get("usuarioId"):
         return redirect("dashboard_router")
@@ -245,6 +254,8 @@ def dashboard_router(request):
     return redirect(dashboard_name_for_role(request.session.get("tipoUsuario")))
 
 
+# Si no existe una relacion explicita usuario-creador -> artista,
+# el sistema intenta resolverla por nombre para el MVP.
 def get_creator_artist(user):
     artist = Artista.objects.filter(nombre=user.nombre).first()
     if artist:
@@ -264,6 +275,7 @@ def get_creator_artist(user):
         return Artista.objects.filter(nombre=user.nombre).first()
 
 
+# Fallback usado cuando no existe o falla un procedure de pagos.
 def create_direct_payment(subscription_id, amount, method, status):
     with connection.cursor() as cursor:
         cursor.execute(
@@ -277,6 +289,7 @@ def create_direct_payment(subscription_id, amount, method, status):
         )
 
 
+# Notifica a los seguidores cuando un creador publica un album o una cancion.
 def notify_followers_new_release(artista_id, titulo_lanzamiento, referencia_tipo):
     followers = query_rows(
         """
@@ -844,6 +857,8 @@ def cancelar_suscripcion(request):
 
 
 def user_report_context(usuario_id, fecha_inicio=None, fecha_fin=None):
+    # Reune los bloques del dashboard/reportes de usuario en un solo punto
+    # para evitar repetir consultas en varias vistas.
     historial = []
     historial_filtrado = []
     top_canciones = []
@@ -1040,6 +1055,8 @@ def dashboard_creador(request):
 
 
 def creator_metrics(artista_id):
+    # Este bloque consolida metricas del creador a partir de vistas,
+    # tablas transaccionales y agregaciones directas.
     if not artista_id:
         return {
             "reproducciones_totales": 0,
@@ -1142,6 +1159,12 @@ def creator_metrics(artista_id):
         """,
         [artista_id],
     )
+
+    for regalia in regalias:
+        if "totalRegalias" not in regalia and "montoTotal" in regalia:
+            regalia["totalRegalias"] = regalia["montoTotal"]
+        elif "montoTotal" not in regalia and "totalRegalias" in regalia:
+            regalia["montoTotal"] = regalia["totalRegalias"]
 
     reproducciones_totales = sum((row.get("total") or row.get("totalReproducciones") or 0) for row in reproducciones_por_cancion)
     regalias_totales = sum((row.get("totalRegalias") or row.get("montoTotal") or 0) for row in regalias)
@@ -1422,6 +1445,8 @@ def gestionar_artistas(request):
 @session_login_required
 @role_required("Usuario", "Creador", "Administrador")
 def reportes_view(request):
+    # La misma vista sirve para los tres roles y arma el contexto segun
+    # el usuario autenticado.
     user = current_user(request)
     sync_subscription_status(request, user)
     role = user.tipousuario if user else None
@@ -1546,10 +1571,18 @@ def eliminar_cancion(request, cancion_id):
 
 @session_login_required
 def notificaciones_view(request):
+    # Al abrir la pantalla se listan las notificaciones y se marcan como leidas.
     user = current_user(request)
     notifications = list_notifications(user.usuarioid, limit=50)
     mark_notifications_as_read(user.usuarioid)
-    return render(request, "core/notificaciones.html", {"notifications": notifications})
+    return render(
+        request,
+        "core/notificaciones.html",
+        {
+            "notifications": notifications,
+            "has_notification_table": table_exists("usuarios.Notificacion"),
+        },
+    )
 
 
 @session_login_required

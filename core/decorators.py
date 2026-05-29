@@ -4,6 +4,7 @@ from django.contrib import messages
 from django.shortcuts import redirect
 
 
+# Valida que exista una sesion StreamFlow antes de entrar a la vista.
 def session_login_required(view_func):
     @wraps(view_func)
     def _wrapped(request, *args, **kwargs):
@@ -15,6 +16,7 @@ def session_login_required(view_func):
     return _wrapped
 
 
+# Restringe vistas segun el tipo de usuario guardado en sesion.
 def role_required(*roles):
     def decorator(view_func):
         @wraps(view_func)

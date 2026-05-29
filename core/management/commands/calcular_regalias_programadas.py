@@ -10,6 +10,8 @@ class Command(BaseCommand):
     help = "Calcula regalías del mes anterior y notifica a creadores."
 
     def handle(self, *args, **options):
+        # Calcula las regalias del mes anterior con el procedure disponible
+        # y luego notifica a los creadores que tengan resultados en ese periodo.
         first_day_current_month = date.today().replace(day=1)
         periodo_fin = first_day_current_month - timedelta(days=1)
         periodo_inicio = periodo_fin.replace(day=1)

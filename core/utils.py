@@ -5,6 +5,8 @@ from django.db import connection
 from django.db.utils import DatabaseError, OperationalError, ProgrammingError
 
 
+# Convierte el resultado del cursor en una lista de diccionarios para simplificar
+# el consumo de vistas, procedures y funciones desde Python.
 def dictfetchall(cursor):
     columns = [col[0] for col in cursor.description] if cursor.description else []
     return [dict(zip(columns, row)) for row in cursor.fetchall()] if columns else []
@@ -17,6 +19,7 @@ def parse_db_object_name(full_name):
     return "dbo", full_name
 
 
+# Permite verificar si un procedure, vista o funcion existe antes de usarlo.
 def db_object_exists(full_name, object_types=None):
     schema, object_name = parse_db_object_name(full_name)
     object_types = object_types or ["P", "V", "FN", "TF", "IF"]
@@ -36,6 +39,7 @@ def db_object_exists(full_name, object_types=None):
         return False
 
 
+# Se usa para detectar tablas opcionales, como el modulo de notificaciones.
 def table_exists(full_name):
     schema, object_name = parse_db_object_name(full_name)
     sql = """
@@ -51,6 +55,7 @@ def table_exists(full_name):
         return False
 
 
+# Ejecuta stored procedures existentes en SQL Server y opcionalmente devuelve filas.
 def execute_procedure(full_name, params=None, fetch=False):
     params = params or []
     placeholders = ", ".join(["%s"] * len(params))
@@ -79,6 +84,8 @@ def query_value(sql, params=None, default=None):
         return row[0] if row else default
 
 
+# Estas utilidades centralizan la logica de suscripcion para reutilizarla
+# en dashboards, reportes, pagos y barra de navegacion.
 def has_active_subscription(usuario_id):
     if db_object_exists("usuarios.fn_TieneSuscripcionActiva", ["FN", "IF", "TF"]):
         value = query_value("SELECT usuarios.fn_TieneSuscripcionActiva(%s)", [usuario_id], default=0)
@@ -140,6 +147,7 @@ def plan_price(tipo_plan):
     return prices.get(tipo_plan, Decimal("5.99"))
 
 
+# Las notificaciones se guardan en una tabla adicional del esquema usuarios.
 def create_notification(usuario_id, titulo, mensaje, tipo="info", referencia_tipo=None, referencia_id=None):
     if not table_exists("usuarios.Notificacion"):
         return False

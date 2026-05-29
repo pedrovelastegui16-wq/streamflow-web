@@ -3,6 +3,7 @@ from django import forms
 from .models import Album, Artista, Cancion, Disquera, Playlist, Usuario
 
 
+# Clase base usada para mantener el estilo Bootstrap en todos los formularios.
 BOOTSTRAP_CLASS = "form-control"
 
 
@@ -13,6 +14,7 @@ def style_fields(form):
     return form
 
 
+# Formularios de autenticacion y registro.
 class LoginForm(forms.Form):
     email = forms.EmailField(label="Correo electrónico")
     password = forms.CharField(label="Contraseña", widget=forms.PasswordInput)
@@ -147,6 +149,7 @@ class AdminUserForm(forms.ModelForm):
         return self.cleaned_data["email"].strip().lower()
 
 
+# Formularios de suscripcion, pagos y acciones complementarias.
 class SuscripcionForm(forms.Form):
     tipoplan = forms.ChoiceField(
         label="Plan",
