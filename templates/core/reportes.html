@@ -22,7 +22,7 @@
             <div class="card streamflow-card"><div class="card-body"><h2 class="h5">Artistas más escuchados</h2>{% for item in top_artistas_usuario %}<div class="py-2 border-bottom">{{ item.artista }} <span class="text-muted">· {{ item.total }}</span></div>{% empty %}<p class="text-muted mb-0">No hay datos.</p>{% endfor %}</div></div>
         </div>
         <div class="col-lg-6">
-            <div class="card streamflow-card"><div class="card-body"><h2 class="h5">Géneros más escuchados</h2>{% for item in top_generos_usuario %}<div class="py-2 border-bottom">{{ item.genero }} <span class="text-muted">· {{ item.total|default:item.totalReproducciones }}</span></div>{% empty %}<p class="text-muted mb-0">No hay datos.</p>{% endfor %}</div></div>
+            <div class="card streamflow-card"><div class="card-body"><h2 class="h5">Géneros más escuchados</h2>{% for item in top_generos_usuario %}<div class="py-2 border-bottom">{{ item.genero }} <span class="text-muted">· {{ item.total }}</span></div>{% empty %}<p class="text-muted mb-0">No hay datos.</p>{% endfor %}</div></div>
         </div>
         <div class="col-lg-6">
             <div class="card streamflow-card"><div class="card-body"><h2 class="h5">Tiempo total del período</h2><p class="display-6 mb-0">{{ tiempo_total_usuario }} segundos</p></div></div>

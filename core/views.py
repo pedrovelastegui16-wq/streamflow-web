@@ -206,7 +206,7 @@ def registro_view(request):
     form = RegistroForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
         try:
-            Usuario.objects.create(
+            usuario = Usuario.objects.create(
                 nombre=form.cleaned_data["nombre"],
                 email=form.cleaned_data["email"],
                 contrasena=form.cleaned_data["contrasena"],
@@ -214,6 +214,14 @@ def registro_view(request):
                 pais=form.cleaned_data["pais"],
                 fecharegistro=timezone.now(),
                 estado="Activo",
+            )
+            create_notification(
+                usuario.usuarioid,
+                "Registro exitoso",
+                "Tu cuenta en StreamFlow fue creada correctamente.",
+                "success",
+                "usuario",
+                usuario.usuarioid,
             )
             messages.success(request, "Registro exitoso. Ya puedes iniciar sesión.")
             return redirect("login")
@@ -986,6 +994,12 @@ def user_report_context(usuario_id, fecha_inicio=None, fecha_fin=None):
     except DatabaseError:
         pass
 
+    for genero in top_generos:
+        if "total" not in genero and "totalReproducciones" in genero:
+            genero["total"] = genero["totalReproducciones"]
+        elif "totalReproducciones" not in genero and "total" in genero:
+            genero["totalReproducciones"] = genero["total"]
+
     return {
         "historial_usuario": historial,
         "historial_vista_usuario": historial_vista,
@@ -1470,67 +1484,6 @@ def reportes_view(request):
             pass
 
     return render(request, "core/reportes.html", context)
-
-
-@session_login_required
-@role_required("Administrador")
-def calcular_regalias(request):
-    if request.method != "POST":
-        return redirect("reportes")
-
-    form = CalculoRegaliasForm(request.POST)
-    if not form.is_valid():
-        messages.error(request, "Revisa los datos del cálculo de regalías.")
-        return redirect("reportes")
-
-    procedure_name = form.cleaned_data["procedimiento"]
-    params = [
-        form.cleaned_data["periodoinicio"],
-        form.cleaned_data["periodofin"],
-        form.cleaned_data["montoporreproduccion"],
-    ]
-
-    try:
-        if db_object_exists(procedure_name, ["P"]):
-            execute_procedure(procedure_name, params)
-            messages.success(request, f"Regalías calculadas con {procedure_name.split('.')[-1]}.")
-        else:
-            messages.error(request, "El procedimiento seleccionado no existe en la base de datos.")
-    except DatabaseError as exc:
-        messages.error(request, f"No se pudo ejecutar el cálculo de regalías: {exc}")
-
-    return redirect("reportes")
-
-
-def registro_view(request):
-    form = RegistroForm(request.POST or None)
-    if request.method == "POST" and form.is_valid():
-        try:
-            usuario = Usuario.objects.create(
-                nombre=form.cleaned_data["nombre"],
-                email=form.cleaned_data["email"],
-                contrasena=form.cleaned_data["contrasena"],
-                tipousuario=form.cleaned_data["tipousuario"],
-                pais=form.cleaned_data["pais"],
-                fecharegistro=timezone.now(),
-                estado="Activo",
-            )
-            create_notification(
-                usuario.usuarioid,
-                "Registro exitoso",
-                "Tu cuenta en StreamFlow fue creada correctamente.",
-                "success",
-                "usuario",
-                usuario.usuarioid,
-            )
-            messages.success(request, "Registro exitoso. Ya puedes iniciar sesión.")
-            return redirect("login")
-        except IntegrityError:
-            form.add_error("email", "Ya existe un usuario con ese correo.")
-        except DatabaseError as exc:
-            form.add_error(None, f"No fue posible registrar el usuario: {exc}")
-
-    return render(request, "core/registro.html", {"form": form})
 
 
 @session_login_required
